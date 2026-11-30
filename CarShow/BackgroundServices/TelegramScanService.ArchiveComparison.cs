@@ -146,7 +146,7 @@ public sealed partial class TelegramScanService
             SavedCars = refresh.Inserted,
             References = approved.Select(x => new
             {
-                Name = x.Model + " " + x.Trim,
+                Name = (x.Model + " " + x.Trim).Trim(),
                 x.CompanyName,
                 ModelName = x.Model,
                 TipName = x.Trim,
@@ -156,7 +156,7 @@ public sealed partial class TelegramScanService
             }).ToList(),
             RejectedReferences = rejected.Select(x => new
             {
-                Name = x.Model + " " + x.Trim,
+                Name = (x.Model + " " + x.Trim).Trim(),
                 Year = x.Year.ToString(CultureInfo.InvariantCulture),
                 x.Status,
                 Reason = x.Status,
@@ -221,6 +221,8 @@ public sealed partial class TelegramScanService
                 model.IsDelete = false;
                 car.CarModel = model;
 
+                if (!string.IsNullOrWhiteSpace(row.Trim))
+                {
                 var tipKey = LookupKey(row.Trim);
                 if (!tipLookup.TryGetValue(tipKey, out var tip))
                 {
@@ -230,6 +232,7 @@ public sealed partial class TelegramScanService
                 }
                 tip.IsDelete = false;
                 car.Tip = tip;
+                }
 
                 if (!string.IsNullOrWhiteSpace(row.CompanyName) && !row.CompanyName.Contains('،'))
                 {
@@ -248,7 +251,7 @@ public sealed partial class TelegramScanService
             foreach (var car in cars.Values)
             {
                 car.CarModelId = car.CarModel!.Id;
-                car.TipId = car.Tip!.Id;
+                car.TipId = car.Tip?.Id;
                 car.CompanyId = car.Company?.Id;
             }
 
@@ -349,7 +352,7 @@ public sealed partial class TelegramScanService
 
     private static Car CreateReferenceCar(ArchiveComparisonResult row, DateTime now) => new()
     {
-        Name = row.Model + " " + row.Trim,
+        Name = (row.Model + " " + row.Trim).Trim(),
         Slug = ReferenceSlug(row.Model, row.Trim, row.Year.ToString(CultureInfo.InvariantCulture)),
         MarketPrice = row.ReferencePriceToman!.Value,
         IsReferenceApproved = true,

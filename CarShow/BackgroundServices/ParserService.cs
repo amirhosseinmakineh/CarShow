@@ -42,7 +42,7 @@ namespace CarShow.BackgroundServices
                     if (years.Count == 1) year = years[0];
                 }
                 var price = ExtractPrice(block);
-                if (year == null || !CarPriceReferenceBuilder.TryConvertPrice(price, out _)) continue;
+                // Preserve incomplete candidates; comparison validates year and price.
                 var name = Regex.Split(header, @"(?:\s|^)(?:مدل|سال ساخت|سال تولید|تولید|قیمت|تحویل|پلاک|کارکرد|آمپر|امپر)(?:\s|$)")[0];
                 name = Regex.Replace(name, @"(?<![\p{L}\d])(?:13\d{2}|14\d{2}|20\d{2}|39\d|40\d)(?!\d)(?:\s*(?:برج|ب)\s*\d{1,2}|/\d{1,2})?", m =>
                     FindArchiveYear(m.Value, false) == year ? " " : m.Value);
@@ -58,10 +58,11 @@ namespace CarShow.BackgroundServices
         internal static (string Model, string Trim) SplitArchiveIdentity(string? name, string? explicitTrim)
         {
             var model = CatalogNormalize(name);
+            model = Regex.Replace(model, @"\s+(?:سفید|مشکی|خاکستری|طوسی|قرمز|آبی|خشک|وارداتی|آماده تحویل|فعال|موجود)(?:\s|$).*$", "").Trim();
             var trim = CatalogNormalize(explicitTrim);
             if (trim.Length == 0)
             {
-                var match = Regex.Match(model, @"(?<!\S)(?:اتوماتیک|اتومات|دنده ای|دنده|پانوراما|پانا|سقف|تیپ|توربو|اپشنال|پلاس|v[1-4]|gl|g|cvt|mt|at|ef7|tu5p?|xu7p?|دوال|دوگانه)(?!\S)");
+                var match = Regex.Match(model, @"(?<!\S)(?:اتوماتیک|اتومات|دنده ای|دنده|[56] سرعته|پانوراما|پانا|سقف|تیپ|توربو|اپشنال|پلاس|v[1-4]|gl|g|cvt|mt|at|ef7|tu5p?|xu7p?|دوال|دوگانه)(?!\S)");
                 if (match.Success && match.Index > 0)
                 {
                     trim = model[match.Index..];

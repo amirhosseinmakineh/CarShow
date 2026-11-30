@@ -55,7 +55,7 @@ Normalized AS
 (
     SELECT
         TRIM(Model) AS Model,
-        TRIM(Trim) AS Trim,
+        ISNULL(TRIM(Trim), N'') AS Trim,
         TRANSLATE(
             TRIM(Year),
             N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩',
@@ -69,7 +69,6 @@ Normalized AS
     FROM UniqueAds
     WHERE IsSale = 1
       AND ISNULL(TRIM(Model), N'') <> N''
-      AND ISNULL(TRIM(Trim), N'') <> N''
 ),
 PriceParts AS
 (
@@ -211,7 +210,7 @@ CatalogLookup AS
     GROUP BY CarName
 )
 SELECT
-    CONCAT(F.CleanModel, N' ', F.Trim) AS [نام خودرو],
+    TRIM(CONCAT(F.CleanModel, N' ', F.Trim)) AS [نام خودرو],
     F.Trim AS [تیپ از آرشیو],
     F.Year - 621 AS [سال ساخت شمسی],
     F.Year AS [سال ساخت میلادی],
