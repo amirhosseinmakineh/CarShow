@@ -194,8 +194,7 @@ CleanedModels AS
 CatalogCompanies AS
 (
     SELECT DISTINCT
-        TRANSLATE(REPLACE(REPLACE(TRIM(CarName), N'ي', N'ی'), N'ك', N'ک'),
-            N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'01234567890123456789') AS CarName,
+        LOWER(TRIM(REPLACE(TRANSLATE(CarName, N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS CarName,
         TRIM(CompanyName) AS CompanyName
     FROM dbo.Catalog
     WHERE IsDelete = 0
@@ -237,9 +236,26 @@ SELECT
     Company.CompanyId,
     C.CompanyName
 FROM CleanedModels F
-LEFT JOIN CatalogLookup C
-    ON TRANSLATE(REPLACE(REPLACE(F.CleanModel, N'ي', N'ی'), N'ك', N'ک'),
-        N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'01234567890123456789') = C.CarName
+CROSS APPLY
+(
+    SELECT LOWER(TRIM(REPLACE(TRANSLATE(F.CleanModel,
+        N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS ModelKey,
+        LOWER(TRIM(REPLACE(TRANSLATE(CONCAT(F.CleanModel, N' ', F.Trim),
+        N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS FullKey
+) K
+OUTER APPLY
+(
+    SELECT CASE WHEN COUNT(DISTINCT B.CompanyName) = 1 THEN MIN(B.CompanyName) END AS CompanyName
+    FROM
+    (
+        SELECT TOP (1) WITH TIES L.CompanyName
+        FROM CatalogLookup L
+        WHERE L.CarName = K.ModelKey
+           OR (LEN(L.CarName) >= 2 AND CHARINDEX(N' ' + L.CarName + N' ', N' ' + K.FullKey + N' ') > 0)
+        ORDER BY CASE WHEN L.CarName = K.ModelKey THEN 0 ELSE 1 END,
+                 LEN(L.CarName) DESC
+    ) B
+) C
 OUTER APPLY
 (
     SELECT MIN(RegisteredCompany.Id) AS CompanyId
