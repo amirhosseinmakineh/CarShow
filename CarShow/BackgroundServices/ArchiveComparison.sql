@@ -193,18 +193,22 @@ CleanedModels AS
 ),
 CatalogCompanies AS
 (
-    SELECT DISTINCT
+    SELECT
         LOWER(TRIM(REPLACE(TRANSLATE(CarName, N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS CarName,
-        TRIM(CompanyName) AS CompanyName
+        TRIM(CompanyName) AS CompanyName,
+        MIN(TRIM(CarName)) AS CatalogModelName
     FROM dbo.Catalog
     WHERE IsDelete = 0
       AND ISNULL(TRIM(CarName), N'') <> N''
       AND ISNULL(TRIM(CompanyName), N'') <> N''
+    GROUP BY LOWER(TRIM(REPLACE(TRANSLATE(CarName, N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))),
+        TRIM(CompanyName)
 ),
 CatalogLookup AS
 (
     SELECT CarName,
-        STRING_AGG(CAST(CompanyName AS NVARCHAR(MAX)), N'، ') AS CompanyName
+        STRING_AGG(CAST(CompanyName AS NVARCHAR(MAX)), N'، ') AS CompanyName,
+        CASE WHEN COUNT(*) = 1 THEN MIN(CatalogModelName) END AS CatalogModelName
     FROM CatalogCompanies
     GROUP BY CarName
 )
@@ -234,7 +238,8 @@ SELECT
     END AS ReferencePriceToman,
     F.Status,
     Company.CompanyId,
-    C.CompanyName
+    C.CompanyName,
+    C.CatalogModelName
 FROM CleanedModels F
 CROSS APPLY
 (
@@ -245,10 +250,11 @@ CROSS APPLY
 ) K
 OUTER APPLY
 (
-    SELECT CASE WHEN COUNT(DISTINCT B.CompanyName) = 1 THEN MIN(B.CompanyName) END AS CompanyName
+    SELECT CASE WHEN COUNT(DISTINCT B.CompanyName) = 1 THEN MIN(B.CompanyName) END AS CompanyName,
+        CASE WHEN COUNT(*) = 1 THEN MIN(B.CatalogModelName) END AS CatalogModelName
     FROM
     (
-        SELECT TOP (1) WITH TIES L.CompanyName
+        SELECT TOP (1) WITH TIES L.CompanyName, L.CatalogModelName
         FROM CatalogLookup L
         WHERE L.CarName = K.ModelKey
            OR (LEN(L.CarName) >= 2 AND CHARINDEX(N' ' + L.CarName + N' ', N' ' + K.FullKey + N' ') > 0)

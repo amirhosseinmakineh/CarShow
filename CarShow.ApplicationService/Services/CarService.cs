@@ -169,7 +169,9 @@ namespace CarShow.ApplicationService.Services
                     && (!modelId.HasValue || c.CarModelId == modelId))
                 .Select(c => new
                 {
-                    c.Id, c.Name, c.Description, c.ImageName, c.FactoryPrice, c.MarketPrice,
+                    c.Id, c.Name, c.Description, c.FactoryPrice, c.MarketPrice,
+                    ImageName = c.ImageName == "" && c.CarModel != null && !c.CarModel.IsDelete
+                        ? c.CarModel.ImageName ?? "" : c.ImageName,
                     c.SourceUrl, c.LastUpdated, c.CompanyId, c.CarModelId, c.TipId
                 })
                 .ToListAsync();
@@ -447,7 +449,8 @@ namespace CarShow.ApplicationService.Services
                 CompanyName = car.Company?.Name ?? string.Empty,
                 Description = details?.Description ?? car.Description,
                 Details = details,
-                ImageName = car.ImageName,
+                ImageName = string.IsNullOrWhiteSpace(car.ImageName) && car.CarModel is { IsDelete: false } model
+                    ? model.ImageName ?? string.Empty : car.ImageName,
                 Name = car.Name,
                 Price = (float)car.MarketPrice,
                 MarketPrice = car.MarketPrice,

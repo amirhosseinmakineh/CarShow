@@ -22,7 +22,9 @@ public sealed class CarModelImageRepository(CarShowContext db)
             .OrderBy(x => x.Name).ThenBy(x => x.Id)
             .Select(x => new
             {
-                x.Id, x.Name, x.ImageName,
+                x.Id, x.Name,
+                ImageName = x.ImageName == "" && x.CarModel != null && !x.CarModel.IsDelete
+                    ? x.CarModel.ImageName ?? "" : x.ImageName,
                 // A catalog entry may have a different row ID than the approved
                 // reference record. Match the same model AND trim in Cars.
                 IsReferenceApproved = x.IsReferenceApproved || (x.TipId != null

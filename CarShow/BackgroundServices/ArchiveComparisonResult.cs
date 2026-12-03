@@ -4,6 +4,7 @@ public sealed record ArchiveComparisonResult
 {
     public long? CompanyId { get; init; }
     public string? CompanyName { get; init; }
+    public string? CatalogModelName { get; init; }
     public string Model { get; init; } = string.Empty;
     public string Trim { get; init; } = string.Empty;
     public int Year { get; init; }

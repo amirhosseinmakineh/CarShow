@@ -2,6 +2,8 @@ namespace CarShow.Domain.Models
 {
     public class Car : BaseEntity<long>
     {
+        public const string CatalogSlugPrefix = "catalog-";
+
         // Existing Telegram rows may not have a company. Keep those rows intact
         // while the pre-Telegram listing selects only catalog cars.
         public long? CompanyId { get; set; }

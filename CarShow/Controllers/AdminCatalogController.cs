@@ -53,7 +53,8 @@ public sealed class AdminCatalogController : ControllerBase
             .Select(x => new
             {
                 x.Id,
-                x.ImageName,
+                ImageName = x.ImageName == "" && x.CarModel != null && !x.CarModel.IsDelete
+                    ? x.CarModel.ImageName ?? "" : x.ImageName,
                 x.IsReferenceApproved,
                 x.Description,
                 x.FactoryPrice,
