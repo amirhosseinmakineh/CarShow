@@ -16,7 +16,7 @@ internal static class ArchiveComparisonChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "ArchiveComparison.sql"));
-        check(sql.Contains("LEFT JOIN CatalogLookup C") && sql.Contains("F.CleanModel AS Model"),
+        check(sql.Contains("FROM CatalogLookup L") && sql.Contains("F.CleanModel AS Model"),
             "Archive SQL includes catalog lookup and cleaned model");
 
         var server = Environment.GetEnvironmentVariable("CARSHOW_TEST_SQL_SERVER");
@@ -112,8 +112,8 @@ internal static class ArchiveComparisonChecks
         await AddAd("دنا", "اتومات", "405", "3950", messageId: 500, seconds: 1);
         await AddAd("دنا", "اتومات", "۰۴", "4100000");
         await AddAd("دنا", "اتومات", "2025", "۴۲۰۰ میلیون");
-        await AddAd("دنا", "دنده", "2026", "2500");
-        await AddAd("دنا", "دنده", "1405", "2600");
+        await AddAd("ایران خودرو دنا", "دنده", "2026", "2500");
+        await AddAd("ایران خودرو دنا", "دنده", "1405", "2600");
         await AddAd("دنا", "   ", "1405", "2500");
         await AddAd("دنا", "   ", "1405", "2600");
         await AddAd("Ignored buyer", "Trim", "2026", "4000", isSale: false);
@@ -142,11 +142,17 @@ internal static class ArchiveComparisonChecks
         var orderOnly = new Car { Name = "Ordered", IsReferenceApproved = true };
         var existingTip = new Tip { Name = "اتومات" };
         var catalogCompany = new Company { Name = "ایران خودرو" };
+        var catalogModel = new CarModel { Name = "دنا", ImageName = "/images/cars/model-dena.png" };
+        var catalogCar = new Car
+        {
+            Name = "Catalog Dena", Slug = "catalog-test-dena", ImageName = "/images/cars/catalog-dena.png",
+            Company = catalogCompany, CarModel = catalogModel, Tip = existingTip
+        };
         await using (var setup = new CarShowContext(options))
         {
             setup.Tips.Add(existingTip);
             setup.Companies.Add(catalogCompany);
-            setup.Cars.AddRange(oldYear, sameTrimOtherYear, historyOnly, orderOnly, new Car { Name = "Obsolete" });
+            setup.Cars.AddRange(oldYear, sameTrimOtherYear, historyOnly, orderOnly, catalogCar, new Car { Name = "Obsolete" });
             await setup.SaveChangesAsync(ct);
             setup.CarPriceHistories.AddRange(new CarPriceHistory { CarId = oldYear.Id },
                 new CarPriceHistory { CarId = historyOnly.Id });
@@ -189,8 +195,8 @@ internal static class ArchiveComparisonChecks
                 property.Value.ValueKind == JsonValueKind.Null ? null : property.Value.ToString())));
             check(manualRows.Order(StringComparer.Ordinal).SequenceEqual(appRows.Order(StringComparer.Ordinal)),
                 "Application rows match direct SQL execution across all scan data columns");
-            check(groups.Length == 8 && groups.All(group => group.GetProperty("Status").GetString() == "Approved"),
-                "Every eligible group is approved and trimless or otherwise ineligible ads are excluded");
+            check(groups.Length == 9 && groups.All(group => group.GetProperty("Status").GetString() == "Approved"),
+                "Every eligible group is approved, including the group without an extracted trim");
             var single = groups.Single(group => group.GetProperty("Model").GetString() == "Single");
             check(single.GetProperty("TotalCount").GetInt32() == 1 &&
                   single.GetProperty("CompanyId").ValueKind == JsonValueKind.Null &&
@@ -219,7 +225,7 @@ internal static class ArchiveComparisonChecks
 
         await ExecuteAsync(sqlConnection, """
             ALTER TABLE dbo.Cars WITH NOCHECK ADD CONSTRAINT CK_Test_Archive_Reject
-                CHECK (Name <> N'دنا دنده');
+                CHECK (Name <> N'ایران خودرو دنا دنده');
             """, ct);
         try
         {
@@ -251,31 +257,37 @@ internal static class ArchiveComparisonChecks
         check(concurrent.StatusCode == 409, "Overlapping final scans are prevented");
         var result = JsonSerializer.SerializeToElement((await scan).Value);
         var rejections = result.GetProperty("RejectedByReason");
-        check(result.GetProperty("activeReferenceCars").GetInt32() == 8 &&
+        check(result.GetProperty("activeReferenceCars").GetInt32() == 9 &&
               result.GetProperty("deletedCars").GetInt32() == 2 &&
-              result.GetProperty("insertedCars").GetInt32() == 7 &&
+              result.GetProperty("insertedCars").GetInt32() == 8 &&
               result.GetProperty("retainedHistoricalCars").GetInt32() == 3 &&
               !rejections.EnumerateObject().Any() && result.GetProperty("rejectedGroups").GetInt32() == 0,
             "Refresh counts actual writes, retained dependents, active references and SQL rejection statuses");
 
         var cars = await ReadCarsAsync(options, ct);
         var active = cars.Where(car => car.Approved && !car.Deleted).ToList();
-        check(active.Count == 8 && active.Select(car => car.Slug).Distinct().Count() == 8 &&
-              active.Count(car => car.Name.StartsWith("دنا", StringComparison.Ordinal)) == 3 &&
+        check(active.Count == 9 && active.Select(car => car.Slug).Distinct().Count() == 9 &&
+              active.Count(car => car.Name.Contains("دنا", StringComparison.Ordinal)) == 4 &&
               active.Single(car => car.Name == "Single Trim").Price == 2_500_000_000m &&
               active.Single(car => car.Name == "Conflicting Trim").Price == 3_000_000_000m,
             "One active vehicle per approved SQL row, across manufacturing years and trims");
         check(active.Single(car => car.Id == oldYear.Id).Image == "2025.jpg" &&
               active.Single(car => car.Price == 3_925_000_000m).Image == "2026.jpg",
             "Exact identity retains each model year's image");
+        check(cars.Single(car => car.Id == catalogCar.Id).Image == catalogCar.ImageName &&
+              active.Single(car => car.Name == "ایران خودرو دنا دنده").Image == catalogModel.ImageName &&
+              active.Single(car => car.Name == "دنا").Image == catalogModel.ImageName &&
+              active.Single(car => car.Name == "Single Trim").Image == "",
+            "Catalog rows survive scans and exact or unambiguous archive model matches inherit the uploaded image");
         check(cars.Single(car => car.Id == historyOnly.Id).Deleted && cars.Single(car => car.Id == orderOnly.Id).Deleted,
             "Unmatched vehicles with history or orders are retired");
         await using (var context = new CarShowContext(options))
         {
             var refreshed = await context.Cars.Where(car => car.IsReferenceApproved && !car.IsDelete)
-                .Select(car => new { car.Id, car.Name, car.MarketPrice, car.TipId, Trim = car.Tip!.Name })
+                .Select(car => new { car.Id, car.Name, car.MarketPrice, car.CarModelId, car.TipId, Trim = car.Tip!.Name })
                 .ToListAsync(ct);
-            check(refreshed.All(car => car.TipId.HasValue) &&
+            check(refreshed.Single(car => car.Name == "دنا").TipId is null &&
+                  refreshed.Where(car => car.Name.Contains("دنا")).All(car => car.CarModelId == catalogModel.Id) &&
                   refreshed.Single(car => car.Id == oldYear.Id).TipId == existingTip.Id &&
                   refreshed.Single(car => car.MarketPrice == 3_925_000_000m).TipId == existingTip.Id &&
                   refreshed.Single(car => car.Name == "Single Trim").Trim == "Trim",
@@ -291,7 +303,7 @@ internal static class ArchiveComparisonChecks
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         var empty = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
         check(empty.GetProperty("refreshSkipped").GetBoolean() &&
-              empty.GetProperty("activeReferenceCars").GetInt32() == 8 &&
+              empty.GetProperty("activeReferenceCars").GetInt32() == 9 &&
               (await ReadCarsAsync(options, ct)).SequenceEqual(afterRepeat), "Zero approved SQL groups preserve cars");
 
         await ExecuteAsync(sqlConnection, "DROP TABLE dbo.TelegramRawArchiveSnapshots;", ct);

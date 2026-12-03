@@ -41,6 +41,7 @@ public sealed partial class TelegramScanService
         await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SingleResult, ct);
         var companyId = reader.GetOrdinal(nameof(ArchiveComparisonResult.CompanyId));
         var companyName = reader.GetOrdinal(nameof(ArchiveComparisonResult.CompanyName));
+        var catalogModelName = reader.GetOrdinal(nameof(ArchiveComparisonResult.CatalogModelName));
         var model = reader.GetOrdinal(nameof(ArchiveComparisonResult.Model));
         var trim = reader.GetOrdinal(nameof(ArchiveComparisonResult.Trim));
         var year = reader.GetOrdinal(nameof(ArchiveComparisonResult.Year));
@@ -60,6 +61,7 @@ public sealed partial class TelegramScanService
             {
                 CompanyId = reader.IsDBNull(companyId) ? null : reader.GetInt64(companyId),
                 CompanyName = reader.IsDBNull(companyName) ? null : reader.GetString(companyName),
+                CatalogModelName = reader.IsDBNull(catalogModelName) ? null : reader.GetString(catalogModelName),
                 Model = reader.GetString(model),
                 Trim = reader.GetString(trim),
                 Year = reader.GetInt32(year),
@@ -211,15 +213,17 @@ public sealed partial class TelegramScanService
             foreach (var (slug, car) in cars)
             {
                 var row = identities[slug];
-                var modelKey = LookupKey(row.Model);
+                var modelName = row.CatalogModelName ?? row.Model;
+                var modelKey = LookupKey(modelName);
                 if (!modelLookup.TryGetValue(modelKey, out var model))
                 {
-                    model = new CarModel { Name = row.Model };
+                    model = new CarModel { Name = modelName };
                     _db.CarModels.Add(model);
                     modelLookup.Add(modelKey, model);
                 }
                 model.IsDelete = false;
                 car.CarModel = model;
+                car.ImageName = model.ImageName ?? string.Empty;
 
                 if (!string.IsNullOrWhiteSpace(row.Trim))
                 {
@@ -255,7 +259,9 @@ public sealed partial class TelegramScanService
                 car.CompanyId = car.Company?.Id;
             }
 
+            // Catalog inventory lives in Cars alongside the scan results.
             var existing = await _db.Cars
+                .Where(car => !car.Slug.StartsWith(Car.CatalogSlugPrefix))
                 .Select(car => new
                 {
                     Car = car,

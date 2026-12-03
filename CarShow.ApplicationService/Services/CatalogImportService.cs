@@ -75,7 +75,9 @@ public sealed class CatalogImportService(
                 }
             }
             await unitOfWork.SaveChangesAsync();
-            var known = (await cars.GetAll().Where(x => x.CompanyId != null && x.CarModelId != null && x.TipId != null)
+            var known = (await cars.GetAll()
+                .Where(x => x.Slug.StartsWith(Car.CatalogSlugPrefix)
+                    && x.CompanyId != null && x.CarModelId != null && x.TipId != null)
                 .Select(x => new { x.CompanyId, x.CarModelId, x.TipId }).ToListAsync(cancellationToken))
                 .Select(x => (x.CompanyId, x.CarModelId, x.TipId)).ToHashSet();
             foreach (var entry in accepted)
@@ -91,7 +93,7 @@ public sealed class CatalogImportService(
                     CompanyId = companyId,
                     CarModelId = modelId,
                     TipId = tipId,
-                    Slug = $"catalog-{companyId}-{modelId}-{tipId}",
+                    Slug = $"{Car.CatalogSlugPrefix}{companyId}-{modelId}-{tipId}",
                     SourceUrl = entry.SourceUrl,
                     MarketPrice = 0m,
                     FactoryPrice = 0m,
