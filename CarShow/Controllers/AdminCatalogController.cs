@@ -15,19 +15,21 @@ public sealed class AdminCatalogController : ControllerBase
 
     public AdminCatalogController(CarShowContext db) => _db = db;
 
-    // Show all non-deleted cars in the admin catalog.
+    // The catalog defaults to all non-deleted cars.
     [HttpGet]
     public async Task<IActionResult> GetCatalog(
         [FromQuery] string? search,
         [FromQuery] int pageNumber = 0,
         [FromQuery] int pageSize = 10,
+        [FromQuery] bool referenceOnly = false,
         CancellationToken cancellationToken = default)
     {
         pageNumber = Math.Max(0, pageNumber);
         pageSize = Math.Clamp(pageSize, 1, 200);
 
-        // Counts and pagination include all non-deleted cars, regardless of reference approval.
         var all = _db.Cars.AsNoTracking().Where(x => !x.IsDelete);
+        if (referenceOnly)
+            all = all.Where(x => x.IsReferenceApproved);
         var totalCars = await all.CountAsync(cancellationToken);
         var eligibleCars = await all.CountAsync(x =>
             x.CarModelId != null && x.TipId != null, cancellationToken);
