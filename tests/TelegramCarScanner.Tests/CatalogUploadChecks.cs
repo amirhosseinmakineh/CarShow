@@ -122,6 +122,18 @@ internal static class CatalogUploadChecks
                     "Admin catalog preserves linked trim for manually entered cars");
             }
 
+            using (var payload = JsonDocument.Parse(await client.GetStringAsync(
+                "/api/admin/catalog?referenceOnly=true&pageSize=2&pageNumber=1")))
+            {
+                var response = payload.RootElement;
+                var ids = response.GetProperty("items").EnumerateArray()
+                    .Select(row => row.GetProperty("id").GetInt64());
+                check(response.GetProperty("totalCars").GetInt32() == 3 &&
+                      response.GetProperty("filteredCount").GetInt32() == 3 &&
+                      ids.SequenceEqual(new long[] { 15 }),
+                    "Reference-only admin pages count and return only active approved cars");
+            }
+
             using (var invalid = await UploadAsync(client, model, new byte[12]))
                 check(invalid.StatusCode == HttpStatusCode.BadRequest, "Invalid image is rejected");
             using (var missing = await UploadAsync(client, model + "0"))
