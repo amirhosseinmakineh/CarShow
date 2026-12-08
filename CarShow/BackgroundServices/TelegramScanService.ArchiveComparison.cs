@@ -286,7 +286,9 @@ public sealed partial class TelegramScanService
                 var active = false;
                 if (slug is not null && cars.TryGetValue(slug, out var replacement))
                 {
-                    if (!string.IsNullOrWhiteSpace(old.Car.ImageName) && images.Add(slug))
+                    if (!string.IsNullOrWhiteSpace(old.Car.ImageName)
+                        && !old.Car.ImageName.StartsWith("/images/cars/model-", StringComparison.Ordinal)
+                        && images.Add(slug))
                         replacement.ImageName = old.Car.ImageName;
                     if (replacement.CompanyId is null && old.Car.CompanyId is not null && companies.Add(slug))
                         replacement.CompanyId = old.Car.CompanyId;
