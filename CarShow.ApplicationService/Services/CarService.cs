@@ -188,6 +188,9 @@ namespace CarShow.ApplicationService.Services
             var tips = await tipRepository.GetAll()
                 .Where(c => tipIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name);
 
+            var inheritedPhotos = await LoadJoinedModelPhotos(approvedCars
+                .Where(c => string.IsNullOrWhiteSpace(c.ImageName))
+                .Select(c => c.CarModelId.HasValue ? models.GetValueOrDefault(c.CarModelId.Value) : null));
             var rows = new List<CarDto>();
             foreach (var car in approvedCars)
             {
@@ -245,7 +248,9 @@ namespace CarShow.ApplicationService.Services
                         Price = (float)reference.Price,
                         MarketPrice = reference.Price,
                         FactoryPrice = car.FactoryPrice,
-                        ImageName = car.ImageName,
+                        ImageName = !string.IsNullOrWhiteSpace(car.ImageName) ? car.ImageName
+                            : inheritedPhotos.GetValueOrDefault(JoinedModelBase(car.CarModelId.HasValue
+                                ? models.GetValueOrDefault(car.CarModelId.Value) : null), string.Empty),
                         Description = car.Description,
                         SourceUrl = car.SourceUrl,
                         LastUpdated = car.LastUpdated,
@@ -255,6 +260,30 @@ namespace CarShow.ApplicationService.Services
             rows = rows.OrderBy(r => r.Id)
                 .ThenByDescending(r => r.StartDate, StringComparer.Ordinal).ToList();
             return (rows, rows.Count, 0);
+        }
+
+        // A numeric catalog model can be joined to the panorama roof label in archive text.
+        // Resolve only its photo, keeping the approved reference and trim unchanged.
+        private static string JoinedModelBase(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return string.Empty;
+            var token = name.Trim().Split(' ', 2)[0];
+            const string roof = "پانا";
+            if (!token.EndsWith(roof, StringComparison.Ordinal)) return string.Empty;
+            var prefix = token[..^roof.Length];
+            return prefix.Length >= 2 && prefix.All(char.IsAsciiDigit) ? prefix : string.Empty;
+        }
+
+        private async Task<Dictionary<string, string>> LoadJoinedModelPhotos(IEnumerable<string?> modelNames)
+        {
+            var keys = modelNames.Select(JoinedModelBase).Where(k => k.Length > 0).Distinct().ToArray();
+            if (keys.Length == 0) return new();
+            var candidates = await carModelRepository.GetAll().AsNoTracking()
+                .Where(m => !m.IsDelete && keys.Contains(m.Name))
+                .Select(m => new { m.Name, m.ImageName }).ToListAsync();
+            return candidates.GroupBy(m => m.Name)
+                .Where(g => g.Count() == 1 && !string.IsNullOrWhiteSpace(g.First().ImageName))
+                .ToDictionary(g => g.Key, g => g.First().ImageName!);
         }
 
         // Retain the original array response for existing clients.
@@ -463,6 +492,11 @@ namespace CarShow.ApplicationService.Services
                 StartDate = ReadReferenceField(car.Description, "Year")
             };
 
+            if (string.IsNullOrWhiteSpace(result.ImageName))
+            {
+                var photos = await LoadJoinedModelPhotos(new[] { car.CarModel?.Name });
+                result.ImageName = photos.GetValueOrDefault(JoinedModelBase(car.CarModel?.Name), string.Empty);
+            }
             return Result<CarDto>.Success(result);
         }
     }
