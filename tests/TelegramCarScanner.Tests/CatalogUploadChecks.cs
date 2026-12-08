@@ -73,7 +73,7 @@ internal static class CatalogUploadChecks
                 db.Cars.AddRange(
                     new Car
                     {
-                        Id = 11, CarModelId = 72373, IsReferenceApproved = true, ImageName = "/images/cars/old.jpg",
+                        Id = 11, CarModelId = 72373, IsReferenceApproved = true, ImageName = "/images/cars/model-72373-stale.jpg",
                         Description = """{"Type":"TelegramPriceReference","Year":"2025","TipName":"اتومات"}"""
                     },
                     new Car { Id = 12, CarModelId = 72373, IsReferenceApproved = true, ImageName = "/images/cars/individual.jpg" },

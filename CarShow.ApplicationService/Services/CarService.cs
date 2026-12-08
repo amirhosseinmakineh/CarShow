@@ -170,7 +170,8 @@ namespace CarShow.ApplicationService.Services
                 .Select(c => new
                 {
                     c.Id, c.Name, c.Description, c.FactoryPrice, c.MarketPrice,
-                    ImageName = c.ImageName == "" && c.CarModel != null && !c.CarModel.IsDelete
+                    ImageName = c.CarModel != null && !c.CarModel.IsDelete && !string.IsNullOrWhiteSpace(c.CarModel.ImageName)
+                    && (string.IsNullOrWhiteSpace(c.ImageName) || c.ImageName.StartsWith("/images/cars/model-"))
                         ? c.CarModel.ImageName ?? "" : c.ImageName,
                     c.SourceUrl, c.LastUpdated, c.CompanyId, c.CarModelId, c.TipId
                 })
@@ -449,7 +450,8 @@ namespace CarShow.ApplicationService.Services
                 CompanyName = car.Company?.Name ?? string.Empty,
                 Description = details?.Description ?? car.Description,
                 Details = details,
-                ImageName = string.IsNullOrWhiteSpace(car.ImageName) && car.CarModel is { IsDelete: false } model
+                ImageName = car.CarModel is { IsDelete: false } model && !string.IsNullOrWhiteSpace(model.ImageName)
+                    && (string.IsNullOrWhiteSpace(car.ImageName) || car.ImageName.StartsWith("/images/cars/model-", StringComparison.Ordinal))
                     ? model.ImageName ?? string.Empty : car.ImageName,
                 Name = car.Name,
                 Price = (float)car.MarketPrice,

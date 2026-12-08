@@ -23,7 +23,8 @@ public sealed class CarModelImageRepository(CarShowContext db)
             .Select(x => new
             {
                 x.Id, x.Name,
-                ImageName = x.ImageName == "" && x.CarModel != null && !x.CarModel.IsDelete
+                ImageName = x.CarModel != null && !x.CarModel.IsDelete && !string.IsNullOrWhiteSpace(x.CarModel.ImageName)
+                    && (string.IsNullOrWhiteSpace(x.ImageName) || x.ImageName.StartsWith("/images/cars/model-"))
                     ? x.CarModel.ImageName ?? "" : x.ImageName,
                 // A catalog entry may have a different row ID than the approved
                 // reference record. Match the same model AND trim in Cars.
@@ -58,7 +59,7 @@ public sealed class CarModelImageRepository(CarShowContext db)
         // Update only approved cars that inherit the model image or have no image.
         var affectedCars = await db.Cars
             .Where(car => car.CarModelId == model.Id && car.IsReferenceApproved && !car.IsDelete
-                && (car.ImageName == null || car.ImageName == ""
+                && (string.IsNullOrWhiteSpace(car.ImageName) || car.ImageName.StartsWith("/images/cars/model-")
                     || (previousImage != null && car.ImageName == previousImage)))
             .ExecuteUpdateAsync(update => update.SetProperty(car => car.ImageName, imageName), cancellationToken);
 

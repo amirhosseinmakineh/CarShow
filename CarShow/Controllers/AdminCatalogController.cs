@@ -55,7 +55,8 @@ public sealed class AdminCatalogController : ControllerBase
             .Select(x => new
             {
                 x.Id,
-                ImageName = x.ImageName == "" && x.CarModel != null && !x.CarModel.IsDelete
+                ImageName = x.CarModel != null && !x.CarModel.IsDelete && !string.IsNullOrWhiteSpace(x.CarModel.ImageName)
+                    && (string.IsNullOrWhiteSpace(x.ImageName) || x.ImageName.StartsWith("/images/cars/model-"))
                     ? x.CarModel.ImageName ?? "" : x.ImageName,
                 x.IsReferenceApproved,
                 x.Description,
