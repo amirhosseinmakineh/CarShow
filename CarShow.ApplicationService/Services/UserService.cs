@@ -140,7 +140,7 @@ namespace CarShow.ApplicationService.Services
 
             var token = _tokenGenerator
                 .GenerateToken(user, roles);
-            dto.Token = token;
+            dto = dto with { Token = token, Password = string.Empty, ServerTimeUtc = DateTimeOffset.UtcNow };
 
             return Result<LoginDto>.Success(dto, "ورود با موفقیت انجام شد");
         }
