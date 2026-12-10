@@ -182,7 +182,7 @@ namespace CarShow.ApplicationService.Services
             var modelIds = approvedCars.Where(c => c.CarModelId.HasValue).Select(c => c.CarModelId!.Value).Distinct().ToArray();
             var tipIds = approvedCars.Where(c => c.TipId.HasValue).Select(c => c.TipId!.Value).Distinct().ToArray();
             var companies = await companyRepository.GetAll()
-                .Where(c => companyIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name);
+                .Where(c => !c.IsDelete && companyIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name);
             var models = await carModelRepository.GetAll()
                 .Where(c => modelIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name);
             var tips = await tipRepository.GetAll()
@@ -194,6 +194,8 @@ namespace CarShow.ApplicationService.Services
             var rows = new List<CarDto>();
             foreach (var car in approvedCars)
             {
+                if (!car.CompanyId.HasValue || string.IsNullOrWhiteSpace(companies.GetValueOrDefault(car.CompanyId.Value)))
+                    continue;
                 if (!string.IsNullOrWhiteSpace(company)
                     && (!car.CompanyId.HasValue
                         || !string.Equals(companies.GetValueOrDefault(car.CompanyId.Value)?.Trim(),
@@ -233,6 +235,9 @@ namespace CarShow.ApplicationService.Services
 
                 foreach (var reference in references)
                 {
+                    if (!int.TryParse(reference.Year, out var manufacturingYear) ||
+                        !(manufacturingYear is >= 1300 and <= 1499 or >= 1900 and <= 2099))
+                        continue;
                     if ((minPrice.HasValue && reference.Price < (decimal)minPrice.Value)
                         || (maxPrice.HasValue && reference.Price > (decimal)maxPrice.Value))
                         continue;
