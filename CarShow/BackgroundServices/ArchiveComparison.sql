@@ -176,7 +176,7 @@ FinalResult AS
 (
     SELECT
         *,
-        'Approved' AS Status
+        CASE WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded' ELSE 'Approved' END AS Status
     FROM PriceStatistics
 ),
 CleanedModels AS
