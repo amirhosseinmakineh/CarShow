@@ -320,7 +320,9 @@ namespace CarShow.ApplicationService.Services
 
         public async Task<object> GetReferenceFilters()
         {
-            var cars = carRepository.GetAll().Where(c => !c.IsDelete && c.IsReferenceApproved);
+            var (visibleRows, _, _) = await LoadReferenceCars(null, null, null, null, null);
+            var visibleIds = visibleRows.Select(x => x.Id).Distinct().ToArray();
+            var cars = carRepository.GetAll().Where(c => !c.IsDelete && c.IsReferenceApproved && visibleIds.Contains(c.Id));
             var companies = await companyRepository.GetAll().Where(c => !c.IsDelete && cars.Any(x => x.CompanyId == c.Id))
                 .OrderBy(c => c.Name).Select(c => new { c.Id, c.Name }).ToListAsync();
             var models = await carModelRepository.GetAll().Where(c => !c.IsDelete && cars.Any(x => x.CarModelId == c.Id))
