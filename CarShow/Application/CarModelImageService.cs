@@ -36,7 +36,7 @@ public sealed class CarModelImageService(
     }
 
     public async Task<(string? ImageName, int UpdatedCars)> SaveAsync(
-        long modelId, Stream imageStream, string extension, CancellationToken cancellationToken)
+        long modelId, Stream imageStream, string extension, CancellationToken cancellationToken, bool fillMissingOnly = false)
     {
         diagnostics.Start("DatabaseLookup");
         var model = await repository.FindModelAsync(modelId, cancellationToken);
@@ -44,9 +44,16 @@ public sealed class CarModelImageService(
         if (model is null)
             return (null, 0);
 
+        if (fillMissingOnly && !string.IsNullOrWhiteSpace(model.ImageName))
+        {
+            var existing = model.ImageName;
+            var count = await repository.SaveModelAsync(model, existing, () => { }, cancellationToken, true);
+            return (existing, count);
+        }
+
         return await PersistAsync($"model-{modelId}", imageStream, extension, async (imageName, committing) =>
         {
-            var updated = await repository.SaveModelAsync(model, imageName, committing, cancellationToken);
+            var updated = await repository.SaveModelAsync(model, imageName, committing, cancellationToken, fillMissingOnly);
             return (imageName, updated);
         }, cancellationToken);
     }
