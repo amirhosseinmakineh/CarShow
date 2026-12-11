@@ -360,7 +360,7 @@ public sealed partial class TelegramScanService
 
     private static Car CreateReferenceCar(ArchiveComparisonResult row, DateTime now) => new()
     {
-        Name = (row.Model + " " + row.Trim).Trim(),
+        Name = CleanApprovedCarName(row.Model, row.Trim),
         Slug = ReferenceSlug(row.Model, row.Trim, row.Year.ToString(CultureInfo.InvariantCulture)),
         MarketPrice = row.ReferencePriceToman!.Value,
         IsReferenceApproved = true,
@@ -386,6 +386,15 @@ public sealed partial class TelegramScanService
             ComparedAtUtc = now
         })
     };
+
+    private static string CleanApprovedCarName(string model, string trim)
+    {
+        var name = (model + " " + trim).Trim();
+        var cleaned = System.Text.RegularExpressions.Regex.Replace(name,
+            @"(?<!\S)(?:با\s+ر[یي]نگ|فور[یي]|صفر\s+[کك][یي]لومتر|فروش\s+فور[یي]|آماده\s+تحو[یي]ل)(?!\S)", " ");
+        cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, @"\s+", " ").Trim();
+        return string.IsNullOrWhiteSpace(cleaned) ? name : cleaned;
+    }
 
     private static string LookupKey(string name) => name.Trim().Replace('ي', 'ی').Replace('ك', 'ک')
         .ToUpperInvariant();
