@@ -46,10 +46,25 @@ public sealed class CarModelImageRepository(CarShowContext db)
         db.CarModels.FirstOrDefaultAsync(model => model.Id == id && !model.IsDelete, cancellationToken);
 
     public async Task<int> SaveModelAsync(CarModel model, string imageName, Action committing,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool fillMissingOnly = false)
     {
         var previousImage = model.ImageName;
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (fillMissingOnly)
+        {
+            var effectiveImage = string.IsNullOrWhiteSpace(previousImage) ? imageName : previousImage;
+            var lockedModel = await db.CarModels
+                .Where(row => row.Id == model.Id && !row.IsDelete && row.ImageName == previousImage)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.ImageName, effectiveImage), cancellationToken);
+            if (lockedModel != 1)
+                throw new DbUpdateConcurrencyException("The model image changed during upload.");
+            var filled = await db.Cars
+                .Where(car => car.CarModelId == model.Id && !car.IsDelete && string.IsNullOrWhiteSpace(car.ImageName))
+                .ExecuteUpdateAsync(update => update.SetProperty(car => car.ImageName, effectiveImage), cancellationToken);
+            committing();
+            await transaction.CommitAsync(cancellationToken);
+            return filled;
+        }
         var affectedModels = await db.CarModels
             .Where(row => row.Id == model.Id && !row.IsDelete && row.ImageName == previousImage)
             .ExecuteUpdateAsync(update => update.SetProperty(row => row.ImageName, imageName), cancellationToken);
