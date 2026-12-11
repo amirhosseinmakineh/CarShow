@@ -37,12 +37,12 @@ public sealed class AdminModelImagesController(CarModelImageService images, Uplo
     [HttpPut("{modelId:long}")]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(9 * 1024 * 1024)]
-    public async Task<IActionResult> Upload(long modelId, IFormFile image, CancellationToken cancellationToken)
+    public async Task<IActionResult> Upload(long modelId, IFormFile image, CancellationToken cancellationToken, [FromQuery] bool fillMissingOnly = false)
     {
         var extension = await ValidateImageAsync(image, cancellationToken);
         if (extension is null) return BadRequest("Choose a JPEG, PNG, or WebP image under 8 MB.");
         await using var stream = image.OpenReadStream();
-        var (path, count) = await images.SaveAsync(modelId, stream, extension, cancellationToken);
+        var (path, count) = await images.SaveAsync(modelId, stream, extension, cancellationToken, fillMissingOnly);
         if (path is null)
             return NotFound();
         diagnostics.Start("Response");
