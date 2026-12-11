@@ -54,22 +54,8 @@ UniqueAds AS
 Normalized AS
 (
     SELECT
-        CASE
-            WHEN LEN(N.ModelName) % 2 = 1
-                AND LEFT(N.ModelName, LEN(N.ModelName) / 2) = RIGHT(N.ModelName, LEN(N.ModelName) / 2)
-                AND SUBSTRING(N.ModelName, LEN(N.ModelName) / 2 + 1, 1) = N' '
-            THEN LEFT(N.ModelName, LEN(N.ModelName) / 2)
-            ELSE N.ModelName
-        END AS Model,
-        TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-            N' ' + N.TrimName + N' ',
-            N' با رینگ ', N' '),
-            N' پانا ', N' پانوراما '),
-            N' اتومات ', N' اتوماتیک '),
-            N' دستی ', N' دنده '),
-            N' دنده ای ', N' دنده '),
-            N'  ', N' '),
-            N'  ', N' ')) AS Trim,
+        TRIM(Model) AS Model,
+        ISNULL(TRIM(Trim), N'') AS Trim,
         TRANSLATE(
             TRIM(Year),
             N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩',
@@ -81,16 +67,6 @@ Normalized AS
             N'01234567890123456789'
         ) AS RawPrice
     FROM UniqueAds
-    CROSS APPLY
-    (
-        SELECT
-            TRIM(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(TRANSLATE(Model,
-                N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')),
-                NCHAR(8204), N' '), NCHAR(9), N' '), N'  ', N' '), N'  ', N' ')) AS ModelName,
-            TRIM(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(TRANSLATE(ISNULL(Trim, N''),
-                N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')),
-                NCHAR(8204), N' '), NCHAR(9), N' '), N'  ', N' '), N'  ', N' ')) AS TrimName
-    ) N
     WHERE IsSale = 1
       AND ISNULL(TRIM(Model), N'') <> N''
 ),
@@ -158,52 +134,20 @@ Eligible AS
       AND PriceBillion > 0
       AND PriceBillion < 1000
 ),
-CanonicalCatalog AS
-(
-    SELECT DISTINCT TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(TRANSLATE(ISNULL(CarName, N''), N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')), NCHAR(8204), N' '), NCHAR(9), N' '), N'  ', N' '), N'  ', N' '), N'  ', N' '), NCHAR(13), N' '), NCHAR(10), N' '), N'  ', N' '), N'  ', N' ')) AS ModelKey,
-        TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(TRANSLATE(ISNULL(TrimName, N''), N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')), NCHAR(8204), N' '), NCHAR(9), N' '), N'  ', N' '), N'  ', N' '), N'  ', N' '), NCHAR(13), N' '), NCHAR(10), N' '), N'  ', N' '), N'  ', N' ')) + N' ', N' با رینگ ', N' '), N' پانا ', N' پانوراما '), N' اتومات ', N' اتوماتیک '), N' دستی ', N' دنده '), N' دنده ای ', N' دنده '), N' صفر کیلومتر ', N' '), N' فوری ', N' '), N'  ', N' '), N'  ', N' ')) AS TrimKey,
-        TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(TRANSLATE(ISNULL(CompanyName, N''), N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')), NCHAR(8204), N' '), NCHAR(9), N' '), N'  ', N' '), N'  ', N' '), N'  ', N' '), NCHAR(13), N' '), NCHAR(10), N' '), N'  ', N' '), N'  ', N' ')) AS CompanyKey
-    FROM dbo.Catalog
-    WHERE IsDelete = 0 AND TRIM(CarName) <> N'' AND TRIM(CompanyName) <> N''
-),
-Resolved AS
-(
-    SELECT E.*, M.ModelKey AS CanonicalModel, M.TrimKey AS CanonicalTrim,
-        CASE WHEN M.MatchCount = 1 THEN 1 ELSE 0 END AS IdentityVerified
-    FROM Eligible E
-    OUTER APPLY
-    (
-        SELECT COUNT(*) AS MatchCount, MIN(B.ModelKey) AS ModelKey, MIN(B.TrimKey) AS TrimKey
-        FROM
-        (
-            SELECT DISTINCT C.ModelKey, C.TrimKey, C.CompanyKey
-            FROM CanonicalCatalog C
-            WHERE (E.Model = C.ModelKey OR E.Model = CONCAT(C.CompanyKey, N' ', C.ModelKey))
-              AND E.Trim = C.TrimKey
-        ) B
-    ) M
-),
-CanonicalEligible AS
-(
-    SELECT CASE WHEN IdentityVerified = 1 THEN CanonicalModel ELSE Model END AS Model,
-        CASE WHEN IdentityVerified = 1 THEN CanonicalTrim ELSE Trim END AS Trim,
-        Year, PriceBillion, IdentityVerified
-    FROM Resolved
-),
 Ranked AS
 (
     SELECT
         *,
         COUNT(*) OVER
         (
-            PARTITION BY Model, Trim, Year, IdentityVerified
+            PARTITION BY Model, Trim, Year
         ) AS TotalCount,
         ROW_NUMBER() OVER
         (
-            PARTITION BY Model, Trim, Year, IdentityVerified
+            PARTITION BY Model, Trim, Year
             ORDER BY PriceBillion
         ) AS PriceRank
-    FROM CanonicalEligible
+    FROM Eligible
 ),
 PriceStatistics AS
 (
@@ -211,7 +155,6 @@ PriceStatistics AS
         Model,
         Trim,
         Year,
-        IdentityVerified,
         MAX(TotalCount) AS TotalCount,
         MIN(PriceBillion) AS MinPrice,
         MAX(PriceBillion) AS MaxPrice,
@@ -227,13 +170,13 @@ PriceStatistics AS
             END
         ) AS MedianPrice
     FROM Ranked
-    GROUP BY Model, Trim, Year, IdentityVerified
+    GROUP BY Model, Trim, Year
 ),
 FinalResult AS
 (
     SELECT
         *,
-        CASE WHEN IdentityVerified = 0 THEN 'UnverifiedVehicleIdentity' WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded' ELSE 'Approved' END AS Status
+        CASE WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded' ELSE 'Approved' END AS Status
     FROM PriceStatistics
 ),
 CleanedModels AS

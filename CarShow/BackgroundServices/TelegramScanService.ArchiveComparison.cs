@@ -148,7 +148,7 @@ public sealed partial class TelegramScanService
             SavedCars = refresh.Inserted,
             References = approved.Select(x => new
             {
-                Name = (x.Model + " " + x.Trim).Trim(),
+                Name = CleanReferenceDisplayName(x.Model, x.Trim),
                 x.CompanyName,
                 ModelName = x.Model,
                 TipName = x.Trim,
@@ -360,7 +360,7 @@ public sealed partial class TelegramScanService
 
     private static Car CreateReferenceCar(ArchiveComparisonResult row, DateTime now) => new()
     {
-        Name = (row.Model + " " + row.Trim).Trim(),
+        Name = CleanReferenceDisplayName(row.Model, row.Trim),
         Slug = ReferenceSlug(row.Model, row.Trim, row.Year.ToString(CultureInfo.InvariantCulture)),
         MarketPrice = row.ReferencePriceToman!.Value,
         IsReferenceApproved = true,
@@ -386,6 +386,14 @@ public sealed partial class TelegramScanService
             ComparedAtUtc = now
         })
     };
+
+    private static string CleanReferenceDisplayName(string model, string trim)
+    {
+        var name = (model + " " + trim).Replace('ي', 'ی').Replace('ك', 'ک').Replace('\u200c', ' ');
+        name = System.Text.RegularExpressions.Regex.Replace(name,
+            @"(?<!\S)(?:با\s+رینگ|فوری|صفر\s+کیلومتر)(?!\S)", " ");
+        return System.Text.RegularExpressions.Regex.Replace(name, @"\s+", " ").Trim();
+    }
 
     private static string LookupKey(string name) => name.Trim().Replace('ي', 'ی').Replace('ك', 'ک')
         .ToUpperInvariant();
