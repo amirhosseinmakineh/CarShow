@@ -55,7 +55,16 @@ Normalized AS
 (
     SELECT
         TRIM(Model) AS Model,
-        ISNULL(TRIM(Trim), N'') AS Trim,
+        CASE
+            WHEN TRIM(TRANSLATE(Model, N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'01234567890123456789')) = N'207'
+            THEN TRIM(REPLACE(REPLACE(REPLACE(REPLACE(
+                N' ' + TRIM(REPLACE(TRANSLATE(ISNULL(Trim, N''), N'يك', N'یک'), NCHAR(8204), N' ')) + N' ',
+                N' با رینگ ', N' '),
+                N' پانا ', N' پانوراما '),
+                N' اتومات ', N' اتوماتیک '),
+                N' دستی ', N' دنده '))
+            ELSE ISNULL(TRIM(Trim), N'')
+        END AS Trim,
         TRANSLATE(
             TRIM(Year),
             N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩',
