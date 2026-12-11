@@ -54,17 +54,22 @@ UniqueAds AS
 Normalized AS
 (
     SELECT
-        TRIM(Model) AS Model,
         CASE
-            WHEN TRIM(TRANSLATE(Model, N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'01234567890123456789')) = N'207'
-            THEN TRIM(REPLACE(REPLACE(REPLACE(REPLACE(
-                N' ' + TRIM(REPLACE(TRANSLATE(ISNULL(Trim, N''), N'يك', N'یک'), NCHAR(8204), N' ')) + N' ',
-                N' با رینگ ', N' '),
-                N' پانا ', N' پانوراما '),
-                N' اتومات ', N' اتوماتیک '),
-                N' دستی ', N' دنده '))
-            ELSE ISNULL(TRIM(Trim), N'')
-        END AS Trim,
+            WHEN LEN(N.ModelName) % 2 = 1
+                AND LEFT(N.ModelName, LEN(N.ModelName) / 2) = RIGHT(N.ModelName, LEN(N.ModelName) / 2)
+                AND SUBSTRING(N.ModelName, LEN(N.ModelName) / 2 + 1, 1) = N' '
+            THEN LEFT(N.ModelName, LEN(N.ModelName) / 2)
+            ELSE N.ModelName
+        END AS Model,
+        TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+            N' ' + N.TrimName + N' ',
+            N' با رینگ ', N' '),
+            N' پانا ', N' پانوراما '),
+            N' اتومات ', N' اتوماتیک '),
+            N' دستی ', N' دنده '),
+            N' دنده ای ', N' دنده '),
+            N'  ', N' '),
+            N'  ', N' ')) AS Trim,
         TRANSLATE(
             TRIM(Year),
             N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩',
@@ -76,6 +81,16 @@ Normalized AS
             N'01234567890123456789'
         ) AS RawPrice
     FROM UniqueAds
+    CROSS APPLY
+    (
+        SELECT
+            TRIM(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(TRANSLATE(Model,
+                N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')),
+                NCHAR(8204), N' '), NCHAR(9), N' '), N'  ', N' '), N'  ', N' ')) AS ModelName,
+            TRIM(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(TRANSLATE(ISNULL(Trim, N''),
+                N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')),
+                NCHAR(8204), N' '), NCHAR(9), N' '), N'  ', N' '), N'  ', N' ')) AS TrimName
+    ) N
     WHERE IsSale = 1
       AND ISNULL(TRIM(Model), N'') <> N''
 ),
