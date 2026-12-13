@@ -3,12 +3,14 @@ using CarShow.ApplicationService.Contract.Dtos.OrderItem;
 using CarShow.ApplicationService.Contract.IService;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using System.Text.Json;
 
 namespace CarShow.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
     public class OrderController : ControllerBase
     {
         private readonly IOrderService _orderService;
@@ -24,7 +26,9 @@ namespace CarShow.Controllers
             var dto = new CreaateOrderDto();
 
             // پر کردن فیلدهای اصلی
-            dto.UserId = GetGuidValue(body, "userId"); // استفاده از متد جدید برای Guid
+            if (!Guid.TryParse(User.FindFirst("Id")?.Value, out var currentUserId))
+                return Forbid();
+            dto.UserId = currentUserId;
             dto.CarId = GetIntValue(body, "carId");
             dto.CreateOrderDate = GetDateTimeValue(body, "createOrderDate");
 
@@ -94,6 +98,7 @@ namespace CarShow.Controllers
             }
             throw new Exception($"{key} is not a valid GUID");
         }
+        [Authorize(Roles = "Admin")]
         [HttpGet]
         public async Task<IActionResult> Orders()
         {
@@ -103,6 +108,9 @@ namespace CarShow.Controllers
         [HttpGet("GetUserOrders")]
         public async Task<IActionResult> GetUserOrders(Guid userId)
         {
+            if (!User.IsInRole("Admin") &&
+                (!Guid.TryParse(User.FindFirst("Id")?.Value, out var currentUserId) || currentUserId != userId))
+                return Forbid();
             var result =  await _orderService.GetUserOrders(userId);
             return Ok(result);
         }
