@@ -158,7 +158,7 @@ namespace CarShow.ApplicationService.Services
         // The public list is derived from the exact approved references of the latest
         // completed Telegram scan, rather than from stale Cars.MarketPrice flags.
         private async Task<(List<CarDto> Rows, int ReferenceCount, int MissingCars)> LoadReferenceCars(
-            float? minPrice, float? maxPrice, string? company, long? companyId, long? modelId)
+            float? minPrice, float? maxPrice, string? company, long? companyId, long? modelId, long offset = 0, int? limit = null)
         {
             // Cars is the source of truth for public visibility. Historical years
             // in Description are audit-only and must never reactivate stale prices.
@@ -167,6 +167,7 @@ namespace CarShow.ApplicationService.Services
                 .Where(c => !c.IsDelete && c.IsReferenceApproved && c.Description != null && c.CompanyId.HasValue
                     && (!companyId.HasValue || c.CompanyId == companyId)
                     && (!modelId.HasValue || c.CarModelId == modelId))
+                .OrderBy(c => c.Id)
                 .Select(c => new
                 {
                     c.Id, c.Name, c.Description, c.FactoryPrice, c.MarketPrice,
@@ -194,6 +195,7 @@ namespace CarShow.ApplicationService.Services
                 .Where(c => string.IsNullOrWhiteSpace(c.ImageName))
                 .Select(c => c.CarModelId.HasValue ? models.GetValueOrDefault(c.CarModelId.Value) : null));
             var rows = new List<CarDto>();
+            var totalCount = 0;
             foreach (var car in approvedCars)
             {
                 if (!car.CompanyId.HasValue || string.IsNullOrWhiteSpace(companies.GetValueOrDefault(car.CompanyId.Value)))
@@ -238,7 +240,7 @@ namespace CarShow.ApplicationService.Services
                             references.Add((year, priceBillion * 1_000_000_000m));
                     }
     
-                    foreach (var reference in references)
+                    foreach (var reference in references.OrderByDescending(r => r.Year, StringComparer.Ordinal))
                     {
                         if (!int.TryParse(reference.Year, out var manufacturingYear) ||
                             !(manufacturingYear is >= 1300 and <= 1499 or >= 1900 and <= 2099))
@@ -246,6 +248,8 @@ namespace CarShow.ApplicationService.Services
                         if ((minPrice.HasValue && reference.Price < (decimal)minPrice.Value)
                             || (maxPrice.HasValue && reference.Price > (decimal)maxPrice.Value))
                             continue;
+                        var index = totalCount++;
+                        if (index < offset || (limit.HasValue && rows.Count >= limit.Value)) continue;
                         rows.Add(new CarDto
                         {
                             Id = car.Id,
@@ -273,9 +277,7 @@ namespace CarShow.ApplicationService.Services
                     continue;
                 }
             }
-            rows = rows.OrderBy(r => r.Id)
-                .ThenByDescending(r => r.StartDate, StringComparer.Ordinal).ToList();
-            return (rows, rows.Count, 0);
+            return (rows, totalCount, 0);
         }
 
         // A numeric catalog model can be joined to the panorama roof label in archive text.
@@ -305,25 +307,25 @@ namespace CarShow.ApplicationService.Services
         // Retain the original array response for existing clients.
         public async Task<List<CarDto>> GetAllCars(float? minPrice, float? maxPrice, string? company, int? pageSize = 10, int? pageNumber = 0, long? companyId = null, long? modelId = null)
         {
-            var (rows, _, _) = await LoadReferenceCars(minPrice, maxPrice, company, companyId, modelId);
             var page = Math.Max(0, pageNumber.GetValueOrDefault());
             var size = Math.Clamp(pageSize.GetValueOrDefault(10), 1, 100);
-            return rows.Skip((long)page * size > int.MaxValue ? int.MaxValue : page * size).Take(size).ToList();
+            var (rows, _, _) = await LoadReferenceCars(minPrice, maxPrice, company, companyId, modelId, (long)page * size, size);
+            return rows;
         }
 
         public async Task<object> GetPagedReferenceCars(float? minPrice, float? maxPrice, string? company, int pageSize = 10, int pageNumber = 0, long? companyId = null, long? modelId = null)
         {
-            var (rows, referenceCount, missingCars) = await LoadReferenceCars(minPrice, maxPrice, company, companyId, modelId);
             var page = Math.Max(0, pageNumber);
             var size = Math.Clamp(pageSize, 1, 100);
             var offset = (long)page * size;
+            var (rows, referenceCount, missingCars) = await LoadReferenceCars(minPrice, maxPrice, company, companyId, modelId, offset, size);
             return new
             {
-                Items = rows.Skip(offset > int.MaxValue ? int.MaxValue : (int)offset).Take(size).ToList(),
-                TotalCount = rows.Count,
+                Items = rows,
+                TotalCount = referenceCount,
                 PageNumber = page,
                 PageSize = size,
-                TotalPages = (rows.Count + size - 1) / size,
+                TotalPages = (int)(((long)referenceCount + size - 1) / size),
                 ApprovedReferenceCount = referenceCount,
                 MissingCatalogMatches = missingCars
             };
