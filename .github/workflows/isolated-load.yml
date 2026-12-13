@@ -14,7 +14,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - run: dotnet build CarShow/CarShow.csproj -c Release
+      - run: dotnet build CarShow.slnx -c Release
+      - run: dotnet build tests/TelegramCarScanner.Tests/TelegramCarScanner.Tests.csproj -c Release
       - name: Run local disposable database and backend
         shell: bash
         run: |
@@ -30,6 +31,8 @@ jobs:
           done
           test "$ready" = 1
           export ConnectionStrings__CarShow="Server=127.0.0.1,1433;Database=CarShowLoadTest;User Id=sa;Password=$password;TrustServerCertificate=True"
+          export CARSHOW_TEST_SQL_SERVER="$ConnectionStrings__CarShow"
+          dotnet run --project tests/TelegramCarScanner.Tests/TelegramCarScanner.Tests.csproj -c Release --no-build --no-restore | tee integration-results.log
           export JwtSettings__SecretKey="$(openssl rand -hex 32)"
           export TelegramScan__EnableBackgroundScan=false
           export ASPNETCORE_ENVIRONMENT=Production
@@ -42,7 +45,7 @@ jobs:
               python3 tests/load/load_test.py | tee load-results.jsonl
               exit 0
             fi
-            if ! kill -0 "$pid" 2>/dev/null; then exit 1; fi
+            if ! kill -0 "$pid" 2>/dev/null; then echo "Backend exited before readiness"; exit 1; fi
             sleep 2
           done
           exit 1
@@ -50,4 +53,7 @@ jobs:
         if: always()
         with:
           name: isolated-load-results
-          path: load-results.jsonl
+          path: |
+            load-results.jsonl
+            integration-results.log
+            backend-load.log
