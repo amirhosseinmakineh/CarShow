@@ -194,6 +194,12 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
         finally { _schemaLock.Release(); }
     }
 
+    public override Task StopAsync(CancellationToken cancellationToken)
+    {
+        _requests.Writer.TryComplete();
+        return base.StopAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
@@ -215,7 +221,12 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                     await RefreshAsync(stoppingToken);
                     _status = "Completed";
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    _status = "Cancelled";
+                    _lastError = "Server is shutting down.";
+                    throw;
+                }
                 catch (Exception ex)
                 {
                     _lastError = ex.Message;
