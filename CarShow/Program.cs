@@ -19,6 +19,7 @@ using System.Text;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.AspNetCore.StaticFiles;
 using CarShow.Swagger;
 var builder = WebApplication.CreateBuilder(args);
 var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
@@ -104,7 +105,14 @@ app.UseMiddleware<ApiRequestLoggingMiddleware>();
 app.UseSwagger();
 app.UseSwaggerUI(c => { c.SwaggerEndpoint("/swagger/v1/swagger.json", "CarShow API v1"); c.RoutePrefix = "swagger"; });
 app.UseCors("Frontend");
-app.UseStaticFiles();
+// Vehicle uploads use unique filenames; cache successful image responses without caching other assets.
+static void CacheVehicleImage(StaticFileResponseContext context)
+{
+    if (context.Context.Request.Path.StartsWithSegments("/images/cars")
+        && context.Context.Response.StatusCode is 200 or 206 or 304)
+        context.Context.Response.Headers["Cache-Control"] = "public, max-age=86400";
+}
+app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = CacheVehicleImage });
 var vehicleImageDirectory = CarService.GetImageDirectory(app.Configuration);
 Directory.CreateDirectory(vehicleImageDirectory);
 if (app.Environment.IsProduction()
@@ -120,7 +128,8 @@ else
 app.UseStaticFiles(new StaticFileOptions
 {
     FileProvider = new PhysicalFileProvider(vehicleImageDirectory),
-    RequestPath = "/images/cars"
+    RequestPath = "/images/cars",
+    OnPrepareResponse = CacheVehicleImage
 });
 
 app.UseRouting();
