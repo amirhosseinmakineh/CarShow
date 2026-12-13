@@ -342,10 +342,13 @@ namespace CarShow.ApplicationService.Services
         public async Task<GetCarForCreateDto> GetCarInfoForCreate()
         {
             var companies = await companyRepository.GetAll()
+                .Where(x => !x.IsDelete)
                 .Select(x => new CompanyDto { Name = x.Name }).ToListAsync();
             var models = await carModelRepository.GetAll()
+                .Where(x => !x.IsDelete)
                 .Select(x => new ModelDto { Name = x.Name }).ToListAsync();
             var tips = await tipRepository.GetAll()
+                .Where(x => !x.IsDelete)
                 .Select(x => new TipDto { Name = x.Name }).ToListAsync();
 
             return new GetCarForCreateDto
@@ -362,9 +365,9 @@ namespace CarShow.ApplicationService.Services
             if (car is null)
                 throw new Exception("اتوموبیلی یافت نشد");
 
-            var companies = await companyRepository.GetAll().Select(x => new CompanyDto { Name = x.Name }).ToListAsync();
-            var models = await carModelRepository.GetAll().Select(x => new ModelDto { Name = x.Name }).ToListAsync();
-            var tips = await tipRepository.GetAll().Select(x => new TipDto { Name = x.Name }).ToListAsync();
+            var companies = await companyRepository.GetAll().Where(x => !x.IsDelete).Select(x => new CompanyDto { Name = x.Name }).ToListAsync();
+            var models = await carModelRepository.GetAll().Where(x => !x.IsDelete).Select(x => new ModelDto { Name = x.Name }).ToListAsync();
+            var tips = await tipRepository.GetAll().Where(x => !x.IsDelete).Select(x => new TipDto { Name = x.Name }).ToListAsync();
 
             return new GetCarForUpdateDto
             {
