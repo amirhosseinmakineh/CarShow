@@ -1,6 +1,7 @@
 ﻿using CarShow.ApplicationService.Contract.Dtos.ModelDto;
 using CarShow.ApplicationService.Contract.IService;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 
 namespace CarShow.Controllers
 {
@@ -20,18 +21,21 @@ namespace CarShow.Controllers
             var result = modelService.GetModels();
             return Ok(result);
         }
+        [Authorize(Roles = "Admin")]
         [HttpPost("CreateModel")]
         public async Task<IActionResult> CreateModel(CreateModelDto dto)
         {
             var result = await modelService.CreateModel(dto);
             return Ok(result);
         }
+        [Authorize(Roles = "Admin")]
         [HttpPost("UpdateModel")]
         public async Task<IActionResult> UpdateModel(UpdateModelDto dto)
         {
            var result = await modelService.UpdateModel(dto);
             return Ok(result);  
         }
+        [Authorize(Roles = "Admin")]
         [HttpGet("DeleteModel/{id}")]
         public async Task<IActionResult> DeleteModel(long id)
         {
