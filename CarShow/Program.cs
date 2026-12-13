@@ -24,7 +24,7 @@ var builder = WebApplication.CreateBuilder(args);
 var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
 builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 // Temporary testing switch. Defaults to false, including published deployments.
-// Explicitly set Testing__DisableApiAuthentication=true only on an isolated test server.
+// The bypass is honored only in Development; never enable it on a public server.
 var disableApiAuthentication = builder.Environment.IsDevelopment()
     && builder.Configuration.GetValue<bool>("Testing:DisableApiAuthentication");
 builder.Logging.AddJsonConsole(options => options.IncludeScopes = true);
