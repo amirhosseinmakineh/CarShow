@@ -16,6 +16,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.IdentityModel.Tokens;
 using System.Text;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.FileProviders;
@@ -85,6 +87,34 @@ var secretKey = Encoding.UTF8.GetBytes(jwtSetting["SecretKey"] ?? throw new Inva
 if (secretKey.Length < 32) throw new InvalidOperationException("JwtSettings:SecretKey must be at least 32 UTF-8 bytes.");
 builder.Services.AddAuthentication(options => { options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme; options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme; }).AddJwtBearer(options => { options.IncludeErrorDetails = false; options.TokenValidationParameters = new TokenValidationParameters { ValidateIssuer = true, ValidateAudience = true, ValidateLifetime = true, ValidateIssuerSigningKey = true, RequireSignedTokens = true, RequireExpirationTime = true, ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 }, ValidIssuer = jwtSetting["Issuer"], ValidAudience = jwtSetting["Audience"], IssuerSigningKey = new SymmetricSecurityKey(secretKey) }; });
 builder.Services.AddAuthorization();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = (context, cancellationToken) =>
+    {
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+            context.HttpContext.Response.Headers["Retry-After"] =
+                Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return ValueTask.CompletedTask;
+    };
+    options.AddFixedWindowLimiter("auth", limiter =>
+    {
+        limiter.PermitLimit = Math.Clamp(builder.Configuration.GetValue("RateLimiting:AuthRequestsPerMinute", 120), 1, 10000);
+        limiter.Window = TimeSpan.FromMinutes(1);
+        limiter.QueueLimit = 0;
+        limiter.AutoReplenishment = true;
+    });
+    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+    {
+        if (!context.Request.Path.StartsWithSegments("/api"))
+            return RateLimitPartition.GetNoLimiter("non-api");
+        return RateLimitPartition.GetConcurrencyLimiter("api", _ => new ConcurrencyLimiterOptions
+        {
+            PermitLimit = Math.Clamp(builder.Configuration.GetValue("RateLimiting:ConcurrentApiRequests", 100), 1, 10000),
+            QueueLimit = 0
+        });
+    });
+});
 
 // ==============================
 // Health Checks
@@ -147,6 +177,7 @@ app.UseStaticFiles(new StaticFileOptions
 
 app.UseRouting();
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 app.Use(ApiRequestLoggingMiddleware.TrackAuthorizedUploadAsync);
 // Endpoint metadata is evaluated by AuthorizationMiddleware before MVC filters.
