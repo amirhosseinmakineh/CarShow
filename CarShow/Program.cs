@@ -141,9 +141,23 @@ var apiEndpoints = app.MapControllers();
 if (disableApiAuthentication)
     apiEndpoints.Add(endpoint => endpoint.Metadata.Add(new AllowAnonymousAttribute()));
 app.MapGet("/health/live", () => Results.Ok(new { status = "live" })).AllowAnonymous();
-app.MapGet("/health/ready", async (CarShowContext db) =>
-    await db.Database.CanConnectAsync() ? Results.Ok("Healthy") : Results.StatusCode(503))
-    .AllowAnonymous();
+app.MapGet("/health/ready", async (Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckService health, CancellationToken cancellationToken) =>
+{
+    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    deadline.CancelAfter(TimeSpan.FromSeconds(5));
+    try
+    {
+        var report = await health.CheckHealthAsync(deadline.Token);
+        if (report.Status == Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Healthy)
+            return Results.Ok("Healthy");
+        app.Logger.LogWarning("Readiness check returned {HealthStatus}", report.Status);
+    }
+    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+    {
+        app.Logger.LogWarning("Readiness check exceeded its deadline");
+    }
+    return Results.StatusCode(503);
+}).AllowAnonymous();
 // Apply pending EF Core migrations before any catalog queries or hosted workers run.
 // This also creates Cars.IsReferenceApproved on databases deployed before the schema change.
 using (var migrationScope = app.Services.CreateScope())
