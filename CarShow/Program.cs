@@ -101,6 +101,19 @@ builder.Services
 var app = builder.Build();
 if (disableApiAuthentication)
     app.Logger.LogWarning("SECURITY WARNING: API authentication is DISABLED for testing. All API endpoints, including admin/write operations, are publicly accessible.");
+app.Use(async (context, next) =>
+{
+    context.Response.OnStarting(() =>
+    {
+        var headers = context.Response.Headers;
+        headers["X-Content-Type-Options"] = "nosniff";
+        headers["X-Frame-Options"] = "DENY";
+        headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
+        headers["Content-Security-Policy"] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
+        return Task.CompletedTask;
+    });
+    await next();
+});
 app.UseMiddleware<ApiRequestLoggingMiddleware>();
 app.UseSwagger();
 app.UseSwaggerUI(c => { c.SwaggerEndpoint("/swagger/v1/swagger.json", "CarShow API v1"); c.RoutePrefix = "swagger"; });
