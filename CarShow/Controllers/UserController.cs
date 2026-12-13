@@ -2,6 +2,7 @@ using CarShow.ApplicationService.Contract.Dtos.User;
 using CarShow.ApplicationService.Contract.IService;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using System.Net;
 
 namespace CarShow.Controllers
@@ -16,12 +17,14 @@ namespace CarShow.Controllers
         {
             this.userService = userService;
         }
+        [EnableRateLimiting("auth")]
         [HttpPost("Login")]
         public async Task<IActionResult> Login(LoginDto dto)
         {
             var result = await userService.Login(dto);
             return Ok(result);
         }
+        [EnableRateLimiting("auth")]
         [HttpPost]
         public async Task<IActionResult> Register(RegisterDto dto)
         {
