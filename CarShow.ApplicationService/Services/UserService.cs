@@ -121,8 +121,8 @@ namespace CarShow.ApplicationService.Services
 
         public async Task<Result<LoginDto>> Login(LoginDto dto)
         {
-            var user = _userRepository.GetAll()
-                .FirstOrDefault(u => u.MobileNumber == dto.MobileNumber);
+            var user = await _userRepository.GetAll()
+                .FirstOrDefaultAsync(u => !u.IsDelete && u.MobileNumber == dto.MobileNumber);
 
             if (user == null || !PasswordHasher
                 .VerifyPassword(dto.Password, user.Password))
