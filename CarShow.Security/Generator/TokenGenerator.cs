@@ -71,6 +71,9 @@ namespace CarShow.Security.Token
                 ValidateAudience = true,
                 ValidateLifetime = true,
                 ValidateIssuerSigningKey = true,
+                RequireSignedTokens = true,
+                RequireExpirationTime = true,
+                ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 },
 
                 ValidIssuer = issuer,
                 ValidAudience = audience,
