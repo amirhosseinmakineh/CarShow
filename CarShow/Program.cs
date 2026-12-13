@@ -145,6 +145,7 @@ app.Use(async (context, next) =>
     await next();
 });
 app.UseMiddleware<ApiRequestLoggingMiddleware>();
+app.UseMiddleware<ApiExceptionMiddleware>();
 app.UseSwagger();
 app.UseSwaggerUI(c => { c.SwaggerEndpoint("/swagger/v1/swagger.json", "CarShow API v1"); c.RoutePrefix = "swagger"; });
 app.UseCors("Frontend");
