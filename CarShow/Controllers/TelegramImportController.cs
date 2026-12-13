@@ -6,7 +6,7 @@ namespace CarShow.Controllers;
 
 [ApiController]
 [Route("api/telegram-cars")]
-[AllowAnonymous]
+[Authorize(Roles = "Admin")]
 public sealed class TelegramImportController : ControllerBase
 {
     private readonly TelegramScanService _scan;
