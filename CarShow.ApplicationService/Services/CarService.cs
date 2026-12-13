@@ -202,64 +202,73 @@ namespace CarShow.ApplicationService.Services
                             company.Trim(), StringComparison.OrdinalIgnoreCase)))
                     continue;
 
-                using var doc = JsonDocument.Parse(car.Description);
-                var root = doc.RootElement;
-                var references = new List<(string Year, decimal Price)>();
-                if (root.TryGetProperty("ReferencePriceToman", out _) &&
-                    root.TryGetProperty("Year", out var sqlYear))
+                try
                 {
-                    references.Add((sqlYear.ToString(), car.MarketPrice));
-                }
-                else if (root.TryGetProperty("CurrentYears", out var currentYears)
-                    && currentYears.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var year in currentYears.EnumerateObject())
+                    using var doc = JsonDocument.Parse(car.Description);
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object) continue;
+                    var references = new List<(string Year, decimal Price)>();
+                    if (root.TryGetProperty("ReferencePriceToman", out _) &&
+                        root.TryGetProperty("Year", out var sqlYear))
                     {
-                        if (!year.Value.TryGetProperty("ReferencePriceBillion", out var priceNode)
-                            || priceNode.ValueKind != JsonValueKind.Number
-                            || !priceNode.TryGetDecimal(out var priceBillion)
-                            || priceBillion <= 0) continue;
-                        references.Add((year.Name, priceBillion * 1_000_000_000m));
+                        references.Add((sqlYear.ToString(), car.MarketPrice));
+                    }
+                    else if (root.TryGetProperty("CurrentYears", out var currentYears)
+                        && currentYears.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var year in currentYears.EnumerateObject())
+                        {
+                            if (year.Value.ValueKind != JsonValueKind.Object || !year.Value.TryGetProperty("ReferencePriceBillion", out var priceNode)
+                                || priceNode.ValueKind != JsonValueKind.Number
+                                || !priceNode.TryGetDecimal(out var priceBillion)
+                                || priceBillion <= 0) continue;
+                            references.Add((year.Name, priceBillion * 1_000_000_000m));
+                        }
+                    }
+                    else if (root.TryGetProperty("Year", out var yearNode)
+                        && root.TryGetProperty("ReferencePriceBillion", out var priceNode)
+                        && priceNode.ValueKind == JsonValueKind.Number
+                        && priceNode.TryGetDecimal(out var priceBillion) && priceBillion > 0)
+                    {
+                        // Compatibility for cars approved before CurrentYears was added.
+                        var year = yearNode.ToString();
+                        if (!string.IsNullOrWhiteSpace(year))
+                            references.Add((year, priceBillion * 1_000_000_000m));
+                    }
+    
+                    foreach (var reference in references)
+                    {
+                        if (!int.TryParse(reference.Year, out var manufacturingYear) ||
+                            !(manufacturingYear is >= 1300 and <= 1499 or >= 1900 and <= 2099))
+                            continue;
+                        if ((minPrice.HasValue && reference.Price < (decimal)minPrice.Value)
+                            || (maxPrice.HasValue && reference.Price > (decimal)maxPrice.Value))
+                            continue;
+                        rows.Add(new CarDto
+                        {
+                            Id = car.Id,
+                            Name = car.Name,
+                            carModeName = root.TryGetProperty("ModelName", out var modelName) && modelName.ValueKind == JsonValueKind.String ? modelName.GetString() ?? string.Empty : car.CarModelId.HasValue ? models.GetValueOrDefault(car.CarModelId.Value, string.Empty) : string.Empty,
+                            tipName = root.TryGetProperty("TipName", out var tipName) && tipName.ValueKind == JsonValueKind.String ? tipName.GetString() ?? string.Empty : car.TipId.HasValue ? tips.GetValueOrDefault(car.TipId.Value, string.Empty) : string.Empty,
+                            CompanyName = car.CompanyId.HasValue
+                                ? companies.GetValueOrDefault(car.CompanyId.Value, string.Empty) : string.Empty,
+                            StartDate = reference.Year,
+                            Price = (float)reference.Price,
+                            MarketPrice = reference.Price,
+                            FactoryPrice = car.FactoryPrice,
+                            ImageName = !string.IsNullOrWhiteSpace(car.ImageName) ? car.ImageName
+                                : inheritedPhotos.GetValueOrDefault(JoinedModelBase(car.CarModelId.HasValue
+                                    ? models.GetValueOrDefault(car.CarModelId.Value) : null), string.Empty),
+                            Description = car.Description,
+                            SourceUrl = car.SourceUrl,
+                            LastUpdated = car.LastUpdated,
+                        });
                     }
                 }
-                else if (root.TryGetProperty("Year", out var yearNode)
-                    && root.TryGetProperty("ReferencePriceBillion", out var priceNode)
-                    && priceNode.ValueKind == JsonValueKind.Number
-                    && priceNode.TryGetDecimal(out var priceBillion) && priceBillion > 0)
+                catch (JsonException)
                 {
-                    // Compatibility for cars approved before CurrentYears was added.
-                    var year = yearNode.ToString();
-                    if (!string.IsNullOrWhiteSpace(year))
-                        references.Add((year, priceBillion * 1_000_000_000m));
-                }
-
-                foreach (var reference in references)
-                {
-                    if (!int.TryParse(reference.Year, out var manufacturingYear) ||
-                        !(manufacturingYear is >= 1300 and <= 1499 or >= 1900 and <= 2099))
-                        continue;
-                    if ((minPrice.HasValue && reference.Price < (decimal)minPrice.Value)
-                        || (maxPrice.HasValue && reference.Price > (decimal)maxPrice.Value))
-                        continue;
-                    rows.Add(new CarDto
-                    {
-                        Id = car.Id,
-                        Name = car.Name,
-                        carModeName = root.TryGetProperty("ModelName", out var modelName) ? modelName.GetString() ?? string.Empty : car.CarModelId.HasValue ? models.GetValueOrDefault(car.CarModelId.Value, string.Empty) : string.Empty,
-                        tipName = root.TryGetProperty("TipName", out var tipName) ? tipName.GetString() ?? string.Empty : car.TipId.HasValue ? tips.GetValueOrDefault(car.TipId.Value, string.Empty) : string.Empty,
-                        CompanyName = car.CompanyId.HasValue
-                            ? companies.GetValueOrDefault(car.CompanyId.Value, string.Empty) : string.Empty,
-                        StartDate = reference.Year,
-                        Price = (float)reference.Price,
-                        MarketPrice = reference.Price,
-                        FactoryPrice = car.FactoryPrice,
-                        ImageName = !string.IsNullOrWhiteSpace(car.ImageName) ? car.ImageName
-                            : inheritedPhotos.GetValueOrDefault(JoinedModelBase(car.CarModelId.HasValue
-                                ? models.GetValueOrDefault(car.CarModelId.Value) : null), string.Empty),
-                        Description = car.Description,
-                        SourceUrl = car.SourceUrl,
-                        LastUpdated = car.LastUpdated,
-                    });
+                    // A malformed reference must not break the public list.
+                    continue;
                 }
             }
             rows = rows.OrderBy(r => r.Id)
@@ -332,19 +341,18 @@ namespace CarShow.ApplicationService.Services
 
         public async Task<GetCarForCreateDto> GetCarInfoForCreate()
         {
-            var companies = companyRepository.GetAll()
+            var companies = await companyRepository.GetAll()
                 .Select(x => new CompanyDto { Name = x.Name }).ToListAsync();
-            var models = carModelRepository.GetAll()
+            var models = await carModelRepository.GetAll()
                 .Select(x => new ModelDto { Name = x.Name }).ToListAsync();
-            var tips = tipRepository.GetAll()
+            var tips = await tipRepository.GetAll()
                 .Select(x => new TipDto { Name = x.Name }).ToListAsync();
 
-            await Task.WhenAll(companies, models, tips);
             return new GetCarForCreateDto
             {
-                Companys = await companies,
-                Models = await models,
-                Tips = await tips
+                Companys = companies,
+                Models = models,
+                Tips = tips
             };
         }
 
@@ -354,16 +362,15 @@ namespace CarShow.ApplicationService.Services
             if (car is null)
                 throw new Exception("اتوموبیلی یافت نشد");
 
-            var companies = companyRepository.GetAll().Select(x => new CompanyDto { Name = x.Name }).ToListAsync();
-            var models = carModelRepository.GetAll().Select(x => new ModelDto { Name = x.Name }).ToListAsync();
-            var tips = tipRepository.GetAll().Select(x => new TipDto { Name = x.Name }).ToListAsync();
+            var companies = await companyRepository.GetAll().Select(x => new CompanyDto { Name = x.Name }).ToListAsync();
+            var models = await carModelRepository.GetAll().Select(x => new ModelDto { Name = x.Name }).ToListAsync();
+            var tips = await tipRepository.GetAll().Select(x => new TipDto { Name = x.Name }).ToListAsync();
 
-            await Task.WhenAll(companies, models, tips);
             return new GetCarForUpdateDto
             {
-                Companys = await companies,
-                Models = await models,
-                Tips = await tips,
+                Companys = companies,
+                Models = models,
+                Tips = tips,
                 dto = new UpdateCarDto
                 {
                     Description = car.Description,
