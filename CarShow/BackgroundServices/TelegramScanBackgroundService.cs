@@ -174,6 +174,12 @@ public sealed class TelegramScanBackgroundService : BackgroundService
         return false;
     }
 
+    public override Task StopAsync(CancellationToken cancellationToken)
+    {
+        _requests.Writer.TryComplete();
+        return base.StopAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var schedule = _enableScheduled ? ScheduleAsync(stoppingToken) : Task.CompletedTask;
@@ -243,7 +249,7 @@ public sealed class TelegramScanBackgroundService : BackgroundService
                 await recover.ExecuteNonQueryAsync(ct);
             }
             jobId = await _status.StartAsync(lockConnection, ct);
-            using var scope = _scopes.CreateScope();
+            await using var scope = _scopes.CreateAsyncScope();
             var service = scope.ServiceProvider.GetRequiredService<TelegramScanService>();
             var result = await service.ScanAsync(ct);
             var finalStatus = result.StatusCode == 200 ? "Completed"
@@ -257,7 +263,11 @@ public sealed class TelegramScanBackgroundService : BackgroundService
         {
             if (jobId != 0)
             {
-                try { await _status.UpdateAsync(jobId, "Failed", 0, null, ex.Message, CancellationToken.None); }
+                try
+                {
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    await _status.UpdateAsync(jobId, "Failed", 0, null, ex.Message, deadline.Token);
+                }
                 catch (Exception updateError) { _logger.LogError(updateError, "Could not persist scan failure."); }
             }
             throw;
