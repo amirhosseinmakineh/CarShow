@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../CarShow/CarShow.csproj" /></ItemGroup>
-  <ItemGroup><PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.7" /></ItemGroup>
+  <ItemGroup><PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.7" /><PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" /></ItemGroup>
   <ItemGroup>
     <None Include="../../CarShow/BackgroundServices/ArchiveComparison.sql" Link="ArchiveComparison.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
