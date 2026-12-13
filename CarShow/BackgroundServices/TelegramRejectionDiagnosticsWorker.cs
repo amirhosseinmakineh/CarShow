@@ -56,6 +56,12 @@ public sealed class TelegramRejectionDiagnosticsWorker : BackgroundService
                 finishedAt = _finishedAt, results = _result, error = _error };
     }
 
+    public override Task StopAsync(CancellationToken cancellationToken)
+    {
+        _queue.Writer.TryComplete();
+        return base.StopAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
@@ -69,7 +75,7 @@ public sealed class TelegramRejectionDiagnosticsWorker : BackgroundService
                 }
                 try
                 {
-                    using var scope = _scopes.CreateScope();
+                    await using var scope = _scopes.CreateAsyncScope();
                     var service = scope.ServiceProvider.GetRequiredService<TelegramRejectionDiagnosticsService>();
                     var outcome = await service.RunAsync(stoppingToken);
                     lock (_gate)
