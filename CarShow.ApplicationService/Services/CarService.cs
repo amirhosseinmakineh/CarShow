@@ -164,7 +164,7 @@ namespace CarShow.ApplicationService.Services
             // in Description are audit-only and must never reactivate stale prices.
             var approvedCars = await carRepository.GetAll()
                 .AsNoTracking()
-                .Where(c => !c.IsDelete && c.IsReferenceApproved && c.Description != null
+                .Where(c => !c.IsDelete && c.IsReferenceApproved && c.Description != null && c.CompanyId.HasValue
                     && (!companyId.HasValue || c.CompanyId == companyId)
                     && (!modelId.HasValue || c.CarModelId == modelId))
                 .Select(c => new
@@ -179,13 +179,15 @@ namespace CarShow.ApplicationService.Services
 
             var companyIds = approvedCars.Where(c => c.CompanyId.HasValue)
                 .Select(c => c.CompanyId!.Value).Distinct().ToArray();
+            if (approvedCars.Count == 0) return (new List<CarDto>(), 0, 0);
+
             var modelIds = approvedCars.Where(c => c.CarModelId.HasValue).Select(c => c.CarModelId!.Value).Distinct().ToArray();
             var tipIds = approvedCars.Where(c => c.TipId.HasValue).Select(c => c.TipId!.Value).Distinct().ToArray();
             var companies = await companyRepository.GetAll()
                 .Where(c => !c.IsDelete && companyIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name);
-            var models = await carModelRepository.GetAll()
+            var models = modelIds.Length == 0 ? new Dictionary<long, string>() : await carModelRepository.GetAll()
                 .Where(c => modelIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name);
-            var tips = await tipRepository.GetAll()
+            var tips = tipIds.Length == 0 ? new Dictionary<long, string>() : await tipRepository.GetAll()
                 .Where(c => tipIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name);
 
             var inheritedPhotos = await LoadJoinedModelPhotos(approvedCars
