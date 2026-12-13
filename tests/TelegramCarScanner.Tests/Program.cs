@@ -9,6 +9,11 @@ void Check(bool ok, string name)
     count++;
 }
 
+foreach (var sql in new[] { "SELECT 1", "WITH c AS (SELECT 1 AS n) SELECT n FROM c" })
+    Check(CarShow.Controllers.ScanLabQueryController.IsReadOnlyQuery(sql), "SQL editor accepts " + sql);
+foreach (var sql in new[] { "DELETE FROM Cars", "UPDATE Cars SET Name = 'x'", "DROP TABLE Cars", "SELECT 1; DELETE FROM Cars", "SELECT * INTO CopyCars FROM Cars", "EXEC sp_help", "SELECT 1\nGO\nSELECT 2", "SELECT FROM", "" })
+    Check(!CarShow.Controllers.ScanLabQueryController.IsReadOnlyQuery(sql), "SQL editor rejects " + sql);
+
 var scanner = typeof(TelegramScanService);
 var parser = scanner.Assembly.GetType("CarShow.BackgroundServices.ParserService")
     ?? throw new Exception("Telegram parser missing");
