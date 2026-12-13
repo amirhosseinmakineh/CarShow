@@ -1,0 +1,23 @@
+name: Isolated backend load baseline
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ConnectionStrings__CarShow: ${{ secrets.LOAD_TEST_SQL_CONNECTION }}
+      JwtSettings__SecretKey: ${{ secrets.LOAD_TEST_JWT_KEY }}
+      TelegramScan__EnableBackgroundScan: "false"
+      PORT: "8080"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Validate isolated configuration
+        run: |
+          echo "This workflow requires a disposable local SQL Server fixture."
+          exit 1
