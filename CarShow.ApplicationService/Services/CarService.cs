@@ -162,11 +162,22 @@ namespace CarShow.ApplicationService.Services
         {
             // Cars is the source of truth for public visibility. Historical years
             // in Description are audit-only and must never reactivate stale prices.
-            var approvedCars = await carRepository.GetAll()
-                .AsNoTracking()
+            // Resolve the exact existing brand rules once, then restrict the SQL query.
+            var companyCandidates = await companyRepository.GetAll().AsNoTracking()
+                .Where(c => !c.IsDelete && (!companyId.HasValue || c.Id == companyId))
+                .Select(c => new { c.Id, c.Name }).ToListAsync();
+            var companies = companyCandidates
+                .Where(c => !string.IsNullOrWhiteSpace(c.Name)
+                    && (!domestic.HasValue || IsDomesticBrand(c.Name) == domestic.Value)
+                    && (string.IsNullOrWhiteSpace(company) || string.Equals(c.Name.Trim(), company.Trim(), StringComparison.OrdinalIgnoreCase)))
+                .ToDictionary(c => c.Id, c => c.Name);
+            if (companies.Count == 0) return (new List<CarDto>(), 0, 0);
+            var eligibleCompanyIds = companies.Keys.ToArray();
+            var eligibleCars = carRepository.GetAll().AsNoTracking()
                 .Where(c => !c.IsDelete && c.IsReferenceApproved && c.Description != null && c.CompanyId.HasValue
-                    && (!companyId.HasValue || c.CompanyId == companyId)
-                    && (!modelId.HasValue || c.CarModelId == modelId))
+                    && eligibleCompanyIds.Contains(c.CompanyId.Value)
+                    && (!modelId.HasValue || c.CarModelId == modelId));
+            var approvedCars = await eligibleCars
                 .OrderBy(c => c.Id)
                 .Select(c => new
                 {
@@ -178,14 +189,10 @@ namespace CarShow.ApplicationService.Services
                 })
                 .ToListAsync();
 
-            var companyIds = approvedCars.Where(c => c.CompanyId.HasValue)
-                .Select(c => c.CompanyId!.Value).Distinct().ToArray();
             if (approvedCars.Count == 0) return (new List<CarDto>(), 0, 0);
 
             var modelIds = approvedCars.Where(c => c.CarModelId.HasValue).Select(c => c.CarModelId!.Value).Distinct().ToArray();
             var tipIds = approvedCars.Where(c => c.TipId.HasValue).Select(c => c.TipId!.Value).Distinct().ToArray();
-            var companies = await companyRepository.GetAll()
-                .Where(c => !c.IsDelete && companyIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name);
             var models = modelIds.Length == 0 ? new Dictionary<long, string>() : await carModelRepository.GetAll()
                 .Where(c => modelIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name);
             var tips = tipIds.Length == 0 ? new Dictionary<long, string>() : await tipRepository.GetAll()
@@ -199,12 +206,6 @@ namespace CarShow.ApplicationService.Services
             foreach (var car in approvedCars)
             {
                 if (!car.CompanyId.HasValue || string.IsNullOrWhiteSpace(companies.GetValueOrDefault(car.CompanyId.Value)))
-                    continue;
-                if (domestic.HasValue && IsDomesticBrand(companies[car.CompanyId.Value]) != domestic.Value) continue;
-                if (!string.IsNullOrWhiteSpace(company)
-                    && (!car.CompanyId.HasValue
-                        || !string.Equals(companies.GetValueOrDefault(car.CompanyId.Value)?.Trim(),
-                            company.Trim(), StringComparison.OrdinalIgnoreCase)))
                     continue;
 
                 try
