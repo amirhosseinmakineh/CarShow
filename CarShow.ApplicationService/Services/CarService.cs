@@ -158,7 +158,7 @@ namespace CarShow.ApplicationService.Services
         // The public list is derived from the exact approved references of the latest
         // completed Telegram scan, rather than from stale Cars.MarketPrice flags.
         private async Task<(List<CarDto> Rows, int ReferenceCount, int MissingCars)> LoadReferenceCars(
-            float? minPrice, float? maxPrice, string? company, long? companyId, long? modelId, long offset = 0, int? limit = null)
+            float? minPrice, float? maxPrice, string? company, long? companyId, long? modelId, long offset = 0, int? limit = null, bool? domestic = null)
         {
             // Cars is the source of truth for public visibility. Historical years
             // in Description are audit-only and must never reactivate stale prices.
@@ -200,6 +200,7 @@ namespace CarShow.ApplicationService.Services
             {
                 if (!car.CompanyId.HasValue || string.IsNullOrWhiteSpace(companies.GetValueOrDefault(car.CompanyId.Value)))
                     continue;
+                if (domestic.HasValue && IsDomesticBrand(companies[car.CompanyId.Value]) != domestic.Value) continue;
                 if (!string.IsNullOrWhiteSpace(company)
                     && (!car.CompanyId.HasValue
                         || !string.Equals(companies.GetValueOrDefault(car.CompanyId.Value)?.Trim(),
@@ -313,12 +314,16 @@ namespace CarShow.ApplicationService.Services
             return rows;
         }
 
-        public async Task<object> GetPagedReferenceCars(float? minPrice, float? maxPrice, string? company, int pageSize = 10, int pageNumber = 0, long? companyId = null, long? modelId = null)
+        public Task<object> GetPagedReferenceCars(float? minPrice, float? maxPrice, string? company, int pageSize = 10, int pageNumber = 0, long? companyId = null, long? modelId = null) => GetMarketPage(null, minPrice, maxPrice, company, pageSize, pageNumber, companyId, modelId);
+
+        public Task<object> GetMarketReferenceCars(bool domestic, float? minPrice, float? maxPrice, string? company, int pageSize, int pageNumber, long? companyId, long? modelId) => GetMarketPage(domestic, minPrice, maxPrice, company, pageSize, pageNumber, companyId, modelId);
+
+        private async Task<object> GetMarketPage(bool? domestic, float? minPrice, float? maxPrice, string? company, int pageSize, int pageNumber, long? companyId, long? modelId)
         {
             var page = Math.Max(0, pageNumber);
             var size = Math.Clamp(pageSize, 1, 100);
             var offset = (long)page * size;
-            var (rows, referenceCount, missingCars) = await LoadReferenceCars(minPrice, maxPrice, company, companyId, modelId, offset, size);
+            var (rows, referenceCount, missingCars) = await LoadReferenceCars(minPrice, maxPrice, company, companyId, modelId, offset, size, domestic);
             return new
             {
                 Items = rows,
@@ -331,9 +336,19 @@ namespace CarShow.ApplicationService.Services
             };
         }
 
-        public async Task<object> GetReferenceFilters()
+        private static bool IsDomesticBrand(string name)
         {
-            var (visibleRows, _, _) = await LoadReferenceCars(null, null, null, null, null);
+            var normalized = new string(name.Normalize(System.Text.NormalizationForm.FormKC)
+                .Replace('ي', 'ی').Replace('ى', 'ی').Replace('ك', 'ک')
+                .Where(c => !char.IsWhiteSpace(c) && c != '\u200c' && c != '\u200d' && c != '-').ToArray()).ToLowerInvariant();
+            return normalized is "ایرانخودرو" or "سایپا" or "ikco" or "irankhodro" or "saipa";
+        }
+
+        public Task<object> GetReferenceFilters() => GetMarketFilters(null);
+        public Task<object> GetMarketReferenceFilters(bool domestic) => GetMarketFilters(domestic);
+        private async Task<object> GetMarketFilters(bool? domestic)
+        {
+            var (visibleRows, _, _) = await LoadReferenceCars(null, null, null, null, null, domestic: domestic);
             var visibleIds = visibleRows.Select(x => x.Id).Distinct().ToArray();
             var cars = carRepository.GetAll().Where(c => !c.IsDelete && c.IsReferenceApproved && visibleIds.Contains(c.Id));
             var companies = await companyRepository.GetAll().Where(c => !c.IsDelete && cars.Any(x => x.CompanyId == c.Id))

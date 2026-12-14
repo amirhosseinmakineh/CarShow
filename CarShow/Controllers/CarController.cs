@@ -36,6 +36,20 @@ namespace CarShow.Controllers
             return Ok(result);
         }
 
+        [HttpGet("references/domestic")]
+        public async Task<IActionResult> GetDomesticReferences(float? minPrice, float? maxPrice, string? company, int pageSize = 10, int pageNumber = 0, long? companyId = null, long? modelId = null)
+            => Ok(await servicce.GetMarketReferenceCars(true, minPrice, maxPrice, company, pageSize, pageNumber, companyId, modelId));
+
+        [HttpGet("references/foreign")]
+        public async Task<IActionResult> GetForeignReferences(float? minPrice, float? maxPrice, string? company, int pageSize = 10, int pageNumber = 0, long? companyId = null, long? modelId = null)
+            => Ok(await servicce.GetMarketReferenceCars(false, minPrice, maxPrice, company, pageSize, pageNumber, companyId, modelId));
+
+        [HttpGet("filters/domestic")]
+        public async Task<IActionResult> GetDomesticFilters() => Ok(await servicce.GetMarketReferenceFilters(true));
+
+        [HttpGet("filters/foreign")]
+        public async Task<IActionResult> GetForeignFilters() => Ok(await servicce.GetMarketReferenceFilters(false));
+
         [Authorize(Roles = "Admin")]
         [HttpPost]
         public async Task<IActionResult> CreateCar([FromForm] CreateCarDto dto)

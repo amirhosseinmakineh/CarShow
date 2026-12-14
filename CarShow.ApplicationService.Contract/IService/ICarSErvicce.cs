@@ -13,6 +13,8 @@ namespace CarShow.ApplicationService.Contract.IService
         Task<object> GetPagedReferenceCars(float? minPrice, float? maxPrice, string? company, int pageSize = 10, int pageNumber = 0, long? companyId = null, long? modelId = null);
         Task<List<CarDto>> GetAllCars(float? minPrice, float? maxPrice, string? company, int? pageSize = 10, int? pageNumber = 0, long? companyId = null, long? modelId = null);
         Task<object> GetReferenceFilters();
+        Task<object> GetMarketReferenceFilters(bool domestic);
+        Task<object> GetMarketReferenceCars(bool domestic, float? minPrice, float? maxPrice, string? company, int pageSize, int pageNumber, long? companyId, long? modelId);
         Task<Result<string>> DeleteCar(long id);
         Task<GetCarForCreateDto> GetCarInfoForCreate();
         Task<GetCarForUpdateDto> GetCarInfoForUpdate(long carId);
