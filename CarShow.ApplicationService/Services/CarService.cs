@@ -198,9 +198,7 @@ namespace CarShow.ApplicationService.Services
             var tips = tipIds.Length == 0 ? new Dictionary<long, string>() : await tipRepository.GetAll()
                 .Where(c => tipIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name);
 
-            var inheritedPhotos = await LoadJoinedModelPhotos(approvedCars
-                .Where(c => string.IsNullOrWhiteSpace(c.ImageName))
-                .Select(c => c.CarModelId.HasValue ? models.GetValueOrDefault(c.CarModelId.Value) : null));
+
             var rows = new List<CarDto>();
             var totalCount = 0;
             foreach (var car in approvedCars)
@@ -242,7 +240,13 @@ namespace CarShow.ApplicationService.Services
                             references.Add((year, priceBillion * 1_000_000_000m));
                     }
     
-                    foreach (var reference in references.OrderByDescending(r => r.Year, StringComparer.Ordinal))
+                    // Once the requested page is full, only count eligible years.
+                    // Ordering is irrelevant for rows that cannot be returned.
+                    IEnumerable<(string Year, decimal Price)> orderedReferences =
+                        limit.HasValue && rows.Count >= limit.Value
+                            ? references
+                            : references.OrderByDescending(r => r.Year, StringComparer.Ordinal);
+                    foreach (var reference in orderedReferences)
                     {
                         if (!int.TryParse(reference.Year, out var manufacturingYear) ||
                             !(manufacturingYear is >= 1300 and <= 1499 or >= 1900 and <= 2099))
@@ -264,9 +268,7 @@ namespace CarShow.ApplicationService.Services
                             Price = (float)reference.Price,
                             MarketPrice = reference.Price,
                             FactoryPrice = car.FactoryPrice,
-                            ImageName = !string.IsNullOrWhiteSpace(car.ImageName) ? car.ImageName
-                                : inheritedPhotos.GetValueOrDefault(JoinedModelBase(car.CarModelId.HasValue
-                                    ? models.GetValueOrDefault(car.CarModelId.Value) : null), string.Empty),
+                            ImageName = car.ImageName,
                             Description = car.Description,
                             SourceUrl = car.SourceUrl,
                             LastUpdated = car.LastUpdated,
@@ -278,6 +280,19 @@ namespace CarShow.ApplicationService.Services
                     // A malformed reference must not break the public list.
                     continue;
                 }
+            }
+            // Resolve inherited photos only for rows actually returned to the caller.
+            var missingImageIds = rows.Where(row => string.IsNullOrWhiteSpace(row.ImageName))
+                .Select(row => row.Id).ToHashSet();
+            if (missingImageIds.Count > 0)
+            {
+                var modelNamesByCar = approvedCars.Where(c => missingImageIds.Contains(c.Id))
+                    .ToDictionary(c => c.Id, c => c.CarModelId.HasValue
+                        ? models.GetValueOrDefault(c.CarModelId.Value) : null);
+                var inheritedPhotos = await LoadJoinedModelPhotos(modelNamesByCar.Values);
+                foreach (var row in rows.Where(row => missingImageIds.Contains(row.Id)))
+                    row.ImageName = inheritedPhotos.GetValueOrDefault(
+                        JoinedModelBase(modelNamesByCar.GetValueOrDefault(row.Id)), string.Empty);
             }
             return (rows, totalCount, 0);
         }
