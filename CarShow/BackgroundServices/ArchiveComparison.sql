@@ -158,6 +158,46 @@ Eligible AS
       AND PriceBillion > 0
       AND PriceBillion < 1000
 ),
+CatalogIdentityTrims AS
+(
+    SELECT DISTINCT N.ModelKey, N.TrimKey
+    FROM dbo.Catalog C
+    CROSS APPLY
+    (
+        SELECT
+            TRIM(REPLACE(REPLACE(REPLACE(LOWER(TRANSLATE(C.CarName,
+                N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')),
+                NCHAR(8204), N' '), N'  ', N' '), N'  ', N' ')) AS ModelKey,
+            TRIM(REPLACE(REPLACE(REPLACE(LOWER(TRANSLATE(C.TrimName,
+                N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')),
+                NCHAR(8204), N' '), N'  ', N' '), N'  ', N' ')) AS TrimKey
+    ) N
+    WHERE C.IsDelete = 0 AND N.ModelKey <> N'' AND N.TrimKey <> N''
+),
+IdentityResolved AS
+(
+    SELECT E.Model,
+        CASE WHEN Match.CandidateCount = 1
+            AND EXISTS (SELECT 1 FROM Eligible B WHERE B.Model = E.Model
+                AND B.Year = E.Year AND B.Trim = Match.TrimKey)
+            THEN Match.TrimKey ELSE E.Trim END AS Trim,
+        E.Year, E.PriceBillion
+    FROM Eligible E
+    OUTER APPLY
+    (
+        SELECT COUNT(*) AS CandidateCount, MIN(T.TrimKey) AS TrimKey
+        FROM CatalogIdentityTrims T
+        WHERE T.ModelKey = E.Model
+          AND LEFT(E.Trim, LEN(T.TrimKey) + 1) = T.TrimKey + N' '
+          AND LEN(T.TrimKey) - LEN(REPLACE(T.TrimKey, N' ', N'')) >= 1
+          AND NOT EXISTS
+          (
+              SELECT 1 FROM CatalogIdentityTrims X
+              WHERE X.ModelKey = E.Model AND X.TrimKey <> T.TrimKey
+                AND (X.TrimKey = E.Trim OR LEFT(X.TrimKey, LEN(T.TrimKey) + 1) = T.TrimKey + N' ')
+          )
+    ) Match
+),
 Ranked AS
 (
     SELECT
@@ -171,7 +211,7 @@ Ranked AS
             PARTITION BY Model, Trim, Year
             ORDER BY PriceBillion
         ) AS PriceRank
-    FROM Eligible
+    FROM IdentityResolved
 ),
 PriceStatistics AS
 (
