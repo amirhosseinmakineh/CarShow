@@ -44,6 +44,20 @@ namespace CarShow.Controllers
         public async Task<IActionResult> GetForeignReferences(float? minPrice, float? maxPrice, string? company, int pageSize = 10, int pageNumber = 0, long? companyId = null, long? modelId = null)
             => Ok(await servicce.GetMarketReferenceCars(false, minPrice, maxPrice, company, pageSize, pageNumber, companyId, modelId));
 
+        [HttpGet("families/{category}")]
+        public async Task<IActionResult> GetFamilies(string category)
+        {
+            if (category is not ("domestic" or "foreign")) return BadRequest();
+            return Ok(await servicce.GetReferenceFamilies(category == "domestic"));
+        }
+
+        [HttpGet("family-references/{category}")]
+        public async Task<IActionResult> GetFamilyReferences(string category, [FromQuery] long[] modelIds, long companyId, int pageSize = 10, int pageNumber = 0, float? minPrice = null, float? maxPrice = null)
+        {
+            if (category is not ("domestic" or "foreign") || modelIds.Length == 0 || modelIds.Length > 500 || companyId <= 0) return BadRequest();
+            return Ok(await servicce.GetFamilyReferences(category == "domestic", modelIds, companyId, pageSize, pageNumber, minPrice, maxPrice));
+        }
+
         [HttpGet("filters/domestic")]
         public async Task<IActionResult> GetDomesticFilters() => Ok(await servicce.GetMarketReferenceFilters(true));
 
