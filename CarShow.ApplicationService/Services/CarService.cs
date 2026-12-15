@@ -259,6 +259,8 @@ namespace CarShow.ApplicationService.Services
                         rows.Add(new CarDto
                         {
                             Id = car.Id,
+                            CarModelId = car.CarModelId,
+                            CompanyId = car.CompanyId,
                             Name = car.Name,
                             carModeName = root.TryGetProperty("ModelName", out var modelName) && modelName.ValueKind == JsonValueKind.String ? modelName.GetString() ?? string.Empty : car.CarModelId.HasValue ? models.GetValueOrDefault(car.CarModelId.Value, string.Empty) : string.Empty,
                             tipName = root.TryGetProperty("TipName", out var tipName) && tipName.ValueKind == JsonValueKind.String ? tipName.GetString() ?? string.Empty : car.TipId.HasValue ? tips.GetValueOrDefault(car.TipId.Value, string.Empty) : string.Empty,
@@ -527,6 +529,8 @@ namespace CarShow.ApplicationService.Services
             var result = new CarDto
             {
                 Id = car.Id,
+                            CarModelId = car.CarModelId,
+                            CompanyId = car.CompanyId,
                 carModeName = car.CarModel?.Name ?? ReadReferenceField(car.Description, "ModelName"),
                 CompanyName = car.Company?.Name ?? string.Empty,
                 Description = details?.Description ?? car.Description,
