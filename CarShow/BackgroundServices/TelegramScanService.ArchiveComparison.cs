@@ -115,7 +115,8 @@ public sealed partial class TelegramScanService
         var displayCatalog = catalogRows.GroupBy(x => DisplayKey(x.CarName))
             .ToDictionary(g => g.Key, g => g.Select(x => DisplayKey(x.TrimName))
                 .Where(x => x.Length > 0).Distinct().ToArray());
-        var displays = approved.ToDictionary(x => x, x => ResolveDisplay(x, displayCatalog));
+        var noise = LearnDisplayNoise(results, displayCatalog);
+        var displays = approved.ToDictionary(x => x, x => ResolveDisplay(x, displayCatalog, noise));
         var skipped = refreshCars && approved.Count == 0;
         var refresh = refreshCars && !skipped
             ? await SaveReferenceCarsAsync(approved, displays, ct)
@@ -411,7 +412,7 @@ public sealed partial class TelegramScanService
 
     private sealed record DisplayIdentity(string Model, string Trim);
 
-    private static DisplayIdentity ResolveDisplay(ArchiveComparisonResult row, Dictionary<string, string[]> catalog)
+    private static DisplayIdentity ResolveDisplay(ArchiveComparisonResult row, Dictionary<string, string[]> catalog, HashSet<string> noise)
     {
         var full = DisplayKey((row.Model + " " + row.Trim).Trim());
         var model = catalog.Keys.Where(x => x.Length > 0 && (full == x || full.StartsWith(x + " ", StringComparison.Ordinal)))
@@ -419,11 +420,47 @@ public sealed partial class TelegramScanService
         if (model is null)
             return new(row.Model, row.Trim);
         var remainder = full[model.Length..].Trim();
+        var tokens = remainder.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var filtered = string.Join(" ", tokens.Where(x => !noise.Contains(x)));
+        // Never erase the entire trim or change a known exact catalog identity.
+        if (filtered.Length > 0 && !catalog[model].Contains(remainder, StringComparer.Ordinal))
+            remainder = filtered;
         var trim = ResolveDisplayTrim(remainder, catalog[model]);
         // Preserve the original display when no catalog trim supports splitting the model.
         if (DisplayKey(row.Model) != model && !catalog[model].Contains(trim, StringComparer.Ordinal) && remainder.Length > 0)
             return new(row.Model, row.Trim);
         return new(model, trim);
+    }
+
+    private static HashSet<string> LearnDisplayNoise(IEnumerable<ArchiveComparisonResult> rows,
+        Dictionary<string, string[]> catalog)
+    {
+        var protectedTokens = catalog.SelectMany(x => x.Value.Append(x.Key))
+            .SelectMany(x => x.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .ToHashSet(StringComparer.Ordinal);
+        var evidence = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            var full = DisplayKey((row.Model + " " + row.Trim).Trim());
+            var model = catalog.Keys.Where(x => x.Length > 0 && full.StartsWith(x + " ", StringComparison.Ordinal))
+                .OrderByDescending(x => x.Length).FirstOrDefault();
+            if (model is null) continue;
+            var remainder = full[model.Length..].Trim();
+            var tokens = remainder.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            // Require a recognizable technical token before collecting suffix evidence.
+            var technical = catalog[model].SelectMany(x => x.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .ToHashSet(StringComparer.Ordinal);
+            var lastTechnical = Array.FindLastIndex(tokens, technical.Contains);
+            if (lastTechnical < 0) continue;
+            foreach (var token in tokens.Skip(lastTechnical + 1))
+            {
+                if (protectedTokens.Contains(token) || token.Any(char.IsDigit)) continue;
+                if (!evidence.TryGetValue(token, out var models))
+                    evidence[token] = models = new(StringComparer.Ordinal);
+                models.Add(model);
+            }
+        }
+        return evidence.Where(x => x.Value.Count >= 3).Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
     }
 
     private static string ResolveDisplayTrim(string trim, string[] candidates)
