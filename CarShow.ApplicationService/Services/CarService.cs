@@ -158,7 +158,7 @@ namespace CarShow.ApplicationService.Services
         // The public list is derived from the exact approved references of the latest
         // completed Telegram scan, rather than from stale Cars.MarketPrice flags.
         private async Task<(List<CarDto> Rows, int ReferenceCount, int MissingCars)> LoadReferenceCars(
-            float? minPrice, float? maxPrice, string? company, long? companyId, long? modelId, long offset = 0, int? limit = null, bool? domestic = null)
+            float? minPrice, float? maxPrice, string? company, long? companyId, long? modelId, long offset = 0, int? limit = null, bool? domestic = null, long[]? familyIds = null)
         {
             // Cars is the source of truth for public visibility. Historical years
             // in Description are audit-only and must never reactivate stale prices.
@@ -176,7 +176,8 @@ namespace CarShow.ApplicationService.Services
             var eligibleCars = carRepository.GetAll().AsNoTracking()
                 .Where(c => !c.IsDelete && c.IsReferenceApproved && c.Description != null && c.CompanyId.HasValue
                     && eligibleCompanyIds.Contains(c.CompanyId.Value)
-                    && (!modelId.HasValue || c.CarModelId == modelId));
+                    && (!modelId.HasValue || c.CarModelId == modelId)
+                    && (familyIds == null || (c.CarModelId.HasValue && familyIds.Contains(c.CarModelId.Value))));
             var approvedCars = await eligibleCars
                 .OrderBy(c => c.Id)
                 .Select(c => new
@@ -360,6 +361,36 @@ namespace CarShow.ApplicationService.Services
                 .Replace('ي', 'ی').Replace('ى', 'ی').Replace('ك', 'ک')
                 .Where(c => !char.IsWhiteSpace(c) && c != '\u200c' && c != '\u200d' && c != '-').ToArray()).ToLowerInvariant();
             return normalized is "ایرانخودرو" or "سایپا" or "ikco" or "irankhodro" or "saipa";
+        }
+
+        public async Task<object> GetReferenceFamilies(bool domestic)
+        {
+            var (rows, _, _) = await LoadReferenceCars(null, null, null, null, null, domestic: domestic);
+            var catalog = await carModelRepository.GetAll().AsNoTracking().Where(x => !x.IsDelete)
+                .Select(x => new { x.Id, x.Name }).ToListAsync();
+            var names = catalog.ToDictionary(x => x.Id, x => x.Name);
+            static string Key(string value) => System.Text.RegularExpressions.Regex.Replace(value.Normalize()
+                .Replace('ي','ی').Replace('ك','ک').Replace('\u200c',' ').Trim().ToLowerInvariant(), @"\s+", " ");
+            var candidates = catalog.Select(x => Key(x.Name)).Where(x => x.Length > 0).Distinct().OrderBy(x => x.Length).ToArray();
+            var groups = rows.Where(x => x.CompanyId.HasValue && x.CarModelId.HasValue)
+                .GroupBy(x => {
+                    var name = Key(names.GetValueOrDefault(x.CarModelId!.Value, x.carModeName));
+                    var family = candidates.FirstOrDefault(c => name == c || name.StartsWith(c + " ", StringComparison.Ordinal)) ?? name;
+                    return new { x.CompanyId, Family = family };
+                })
+                .Select(g => new { g.Key.CompanyId, Company = g.First().CompanyName, Title = g.Key.Family,
+                    ModelIds = g.Select(x => x.CarModelId!.Value).Distinct().OrderBy(x => x).ToArray(),
+                    Count = g.Count(), Cars = g.Take(8).ToArray() })
+                .OrderBy(x => x.Company).ThenBy(x => x.Title).ToArray();
+            return groups;
+        }
+
+        public async Task<object> GetFamilyReferences(bool domestic, long[] modelIds, long companyId, int pageSize, int pageNumber, float? minPrice, float? maxPrice)
+        {
+            var size = Math.Clamp(pageSize, 1, 100);
+            var page = Math.Max(0, pageNumber);
+            var (rows, count, missing) = await LoadReferenceCars(minPrice, maxPrice, null, companyId, null, (long)page * size, size, domestic, modelIds);
+            return new { Items = rows, TotalCount = count, PageNumber = page, PageSize = size, TotalPages = (int)(((long)count + size - 1) / size), ApprovedReferenceCount = count, MissingCatalogMatches = missing };
         }
 
         public Task<object> GetReferenceFilters() => GetMarketFilters(null);
