@@ -309,6 +309,29 @@ internal static class ArchiveComparisonChecks
               empty.GetProperty("activeReferenceCars").GetInt32() == 5 &&
               (await ReadCarsAsync(options, ct)).SequenceEqual(afterRepeat), "Zero approved SQL groups preserve cars");
 
+        // Isolated identity checks after the existing refresh regression checks.
+        await ExecuteAsync(sqlConnection, "INSERT dbo.Catalog (CompanyName, CarName, TrimName, IsDelete) VALUES (N'ایران خودرو', N'207', N'اتوماتیک فلز', 0), (N'ایران خودرو', N'207', N'دنده فلز', 0);", ct);
+        await AddAd("207", "اتوماتیک فلز", "2026", "4225");
+        await AddAd("207", "اتوماتیک فلز فردا کفی", "2026", "4300");
+        await AddAd("207", "دنده فلز", "2026", "3000");
+        await AddAd("Unknown model", "Unknown trim extra", "2026", "2500");
+        await using (var identityCommand = sqlConnection.CreateCommand())
+        {
+            identityCommand.CommandText = sql;
+            await using var reader = await identityCommand.ExecuteReaderAsync(ct);
+            var identityRows = new List<(string Model, string Trim, string Status, int Count)>();
+            while (await reader.ReadAsync(ct))
+                identityRows.Add((reader.GetString(reader.GetOrdinal("Model")),
+                    reader.GetString(reader.GetOrdinal("Trim")),
+                    reader.GetString(reader.GetOrdinal("Status")),
+                    reader.GetInt32(reader.GetOrdinal("TotalCount"))));
+            check(identityRows.Count == 3 &&
+                identityRows.Contains(("207", "اتوماتیک فلز", "PriceSpreadExceeded", 2)) &&
+                identityRows.Contains(("207", "دنده فلز", "Approved", 1)) &&
+                identityRows.Contains(("unknown model", "unknown trim extra", "Approved", 1)),
+                "Catalog identity merges suffix variants, preserves different trims and unknown models, and retains the price spread rule");
+        }
+        await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         await ExecuteAsync(sqlConnection, "DROP TABLE dbo.TelegramRawArchiveSnapshots;", ct);
         try
         {
