@@ -1,4 +1,5 @@
 SET NOCOUNT ON;
+DROP TABLE IF EXISTS #IdentityCandidates, #ObservedTrims, #CatalogIdentityTrims, #Eligible;
 WITH Deduplicated AS
 (
     SELECT
@@ -151,11 +152,13 @@ Converted AS
         ) AS PriceBillion
     FROM PriceParts
 )
-SELECT Model, Trim, Year, PriceBillion INTO #Eligible
+SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
+    CAST(Trim AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim, Year, PriceBillion INTO #Eligible
 FROM Converted WHERE Year IS NOT NULL AND PriceBillion > 0 AND PriceBillion < 1000;
 CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim) INCLUDE (PriceBillion);
 
-SELECT DISTINCT N.ModelKey, N.TrimKey
+SELECT DISTINCT CAST(N.ModelKey AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS ModelKey,
+        CAST(N.TrimKey AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS TrimKey
     INTO #CatalogIdentityTrims
     FROM dbo.Catalog C
     CROSS APPLY
