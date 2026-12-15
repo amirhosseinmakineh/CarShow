@@ -220,7 +220,9 @@ public sealed partial class TelegramScanService
             foreach (var (slug, car) in cars)
             {
                 var row = identities[slug];
-                var modelName = displays[row].Model;
+                // Preserve the SQL-resolved catalog relationship independently of display cleanup.
+                var modelName = !string.IsNullOrWhiteSpace(row.CatalogModelName)
+                    ? row.CatalogModelName : displays[row].Model;
                 var modelKey = LookupKey(modelName);
                 if (!modelLookup.TryGetValue(modelKey, out var model))
                 {

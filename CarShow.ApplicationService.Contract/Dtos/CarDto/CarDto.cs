@@ -3,6 +3,8 @@ namespace CarShow.ApplicationService.Contract.Dtos.CarDto
     public record CarDto
     {
         public long Id { get; set; }
+        public long? CarModelId { get; set; }
+        public long? CompanyId { get; set; }
         public string Name { get; set; } = string.Empty;
         public string carModeName { get; set; } = string.Empty;
         public string StartDate { get; set; } = string.Empty;
