@@ -314,6 +314,12 @@ internal static class ArchiveComparisonChecks
         await AddAd("207", "اتوماتیک فلز", "2026", "4225");
         await AddAd("207", "اتوماتیک فلز فردا کفی", "2026", "4300");
         await AddAd("207", "دنده فلز", "2026", "3000");
+        await AddAd("207", "دنده فلز قابل", "2025", "3000");
+        await AddAd("Archive model", "base trim", "2026", "3000");
+        await AddAd("Archive model", "base trim", "2026", "3010");
+        await AddAd("Archive model", "base trim", "2026", "3020");
+        await AddAd("Archive model", "base trim extra", "2026", "3030");
+        await AddAd("Archive model", "base trim different", "2026", "4000");
         await AddAd("Unknown model", "Unknown trim extra", "2026", "2500");
         await using (var identityCommand = sqlConnection.CreateCommand())
         {
@@ -325,10 +331,12 @@ internal static class ArchiveComparisonChecks
                     reader.GetString(reader.GetOrdinal("Trim")),
                     reader.GetString(reader.GetOrdinal("Status")),
                     reader.GetInt32(reader.GetOrdinal("TotalCount"))));
-            check(identityRows.Count == 3 &&
+            check(identityRows.Count == 6 &&
                 identityRows.Contains(("207", "اتوماتیک فلز", "PriceSpreadExceeded", 2)) &&
                 identityRows.Contains(("207", "دنده فلز", "Approved", 1)) &&
-                identityRows.Contains(("unknown model", "unknown trim extra", "Approved", 1)),
+                identityRows.Contains(("unknown model", "unknown trim extra", "Approved", 1)) &&
+                identityRows.Contains(("archive model", "base trim", "Approved", 4)) &&
+                identityRows.Contains(("archive model", "base trim different", "Approved", 1)),
                 "Catalog identity merges suffix variants, preserves different trims and unknown models, and retains the price spread rule");
         }
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);

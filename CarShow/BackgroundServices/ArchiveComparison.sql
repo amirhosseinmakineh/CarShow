@@ -174,27 +174,51 @@ CatalogIdentityTrims AS
     ) N
     WHERE C.IsDelete = 0 AND N.ModelKey <> N'' AND N.TrimKey <> N''
 ),
+ObservedTrims AS
+(
+    SELECT Model, Trim, Year, COUNT(*) AS Samples,
+        MIN(PriceBillion) AS MinPrice, MAX(PriceBillion) AS MaxPrice
+    FROM Eligible
+    GROUP BY Model, Trim, Year
+),
+IdentityCandidates AS
+(
+    SELECT ModelKey, TrimKey FROM CatalogIdentityTrims
+    UNION
+    SELECT Model, Trim FROM ObservedTrims
+    WHERE Samples >= 3 AND MaxPrice < MinPrice * 1.015
+),
 IdentityResolved AS
 (
     SELECT E.Model,
-        CASE WHEN Match.CandidateCount = 1
-            AND EXISTS (SELECT 1 FROM Eligible B WHERE B.Model = E.Model
-                AND B.Year = E.Year AND B.Trim = Match.TrimKey)
-            THEN Match.TrimKey ELSE E.Trim END AS Trim,
+        COALESCE(Match.TrimKey, E.Trim) AS Trim,
         E.Year, E.PriceBillion
     FROM Eligible E
     OUTER APPLY
     (
-        SELECT COUNT(*) AS CandidateCount, MIN(T.TrimKey) AS TrimKey
-        FROM CatalogIdentityTrims T
+        SELECT CASE WHEN COUNT(*) = 1 THEN MIN(T.TrimKey) END AS TrimKey
+        FROM IdentityCandidates T
         WHERE T.ModelKey = E.Model
           AND LEFT(E.Trim, LEN(T.TrimKey) + 1) = T.TrimKey + N' '
           AND LEN(T.TrimKey) - LEN(REPLACE(T.TrimKey, N' ', N'')) >= 1
           AND NOT EXISTS
           (
-              SELECT 1 FROM CatalogIdentityTrims X
+              SELECT 1 FROM IdentityCandidates X
               WHERE X.ModelKey = E.Model AND X.TrimKey <> T.TrimKey
                 AND (X.TrimKey = E.Trim OR LEFT(X.TrimKey, LEN(T.TrimKey) + 1) = T.TrimKey + N' ')
+          )
+          AND
+          (
+              EXISTS (SELECT 1 FROM CatalogIdentityTrims C
+                      WHERE C.ModelKey = T.ModelKey AND C.TrimKey = T.TrimKey)
+              OR EXISTS
+              (
+                  SELECT 1 FROM ObservedTrims B
+                  WHERE B.Model = E.Model AND B.Year = E.Year AND B.Trim = T.TrimKey
+                    AND B.Samples >= 3
+                    AND E.PriceBillion < B.MinPrice * 1.015
+                    AND B.MaxPrice < E.PriceBillion * 1.015
+              )
           )
     ) Match
 ),
