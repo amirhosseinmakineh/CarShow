@@ -1,3 +1,5 @@
+SET NOCOUNT ON;
+DROP TABLE IF EXISTS #IdentityCandidates, #ObservedTrims, #CatalogIdentityTrims, #Eligible;
 WITH Deduplicated AS
 (
     SELECT
@@ -149,18 +151,15 @@ Converted AS
             AS DECIMAL(19,9)
         ) AS PriceBillion
     FROM PriceParts
-),
-Eligible AS
-(
-    SELECT *
-    FROM Converted
-    WHERE Year IS NOT NULL
-      AND PriceBillion > 0
-      AND PriceBillion < 1000
-),
-CatalogIdentityTrims AS
-(
-    SELECT DISTINCT N.ModelKey, N.TrimKey
+)
+SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
+    CAST(Trim AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim, Year, PriceBillion INTO #Eligible
+FROM Converted WHERE Year IS NOT NULL AND PriceBillion > 0 AND PriceBillion < 1000;
+CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim) INCLUDE (PriceBillion);
+
+SELECT DISTINCT CAST(N.ModelKey AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS ModelKey,
+        CAST(N.TrimKey AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS TrimKey
+    INTO #CatalogIdentityTrims
     FROM dbo.Catalog C
     CROSS APPLY
     (
@@ -172,48 +171,46 @@ CatalogIdentityTrims AS
                 N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')),
                 NCHAR(8204), N' '), N'  ', N' '), N'  ', N' ')) AS TrimKey
     ) N
-    WHERE C.IsDelete = 0 AND N.ModelKey <> N'' AND N.TrimKey <> N''
-),
-ObservedTrims AS
-(
-    SELECT Model, Trim, Year, COUNT(*) AS Samples,
-        MIN(PriceBillion) AS MinPrice, MAX(PriceBillion) AS MaxPrice
-    FROM Eligible
-    GROUP BY Model, Trim, Year
-),
-IdentityCandidates AS
-(
-    SELECT ModelKey, TrimKey FROM CatalogIdentityTrims
-    UNION
-    SELECT Model, Trim FROM ObservedTrims
-    WHERE Samples >= 3 AND MaxPrice < MinPrice * 1.015
-),
-IdentityResolved AS
+    WHERE C.IsDelete = 0 AND N.ModelKey <> N'' AND N.TrimKey <> N'';
+CREATE INDEX IX_CatalogIdentity ON #CatalogIdentityTrims(ModelKey, TrimKey);
+
+SELECT Model, Trim, Year, COUNT(*) AS Samples,
+    MIN(PriceBillion) AS MinPrice, MAX(PriceBillion) AS MaxPrice
+INTO #ObservedTrims FROM #Eligible GROUP BY Model, Trim, Year;
+CREATE INDEX IX_Observed ON #ObservedTrims(Model, Year, Trim);
+
+SELECT ModelKey, TrimKey INTO #IdentityCandidates FROM #CatalogIdentityTrims
+UNION
+SELECT Model, Trim FROM #ObservedTrims
+WHERE Samples >= 3 AND MaxPrice < MinPrice * 1.015;
+CREATE INDEX IX_Candidates ON #IdentityCandidates(ModelKey, TrimKey);
+
+WITH IdentityResolved AS
 (
     SELECT E.Model,
         COALESCE(Match.TrimKey, E.Trim) AS Trim,
         E.Year, E.PriceBillion
-    FROM Eligible E
+    FROM #Eligible E
     OUTER APPLY
     (
         SELECT CASE WHEN COUNT(*) = 1 THEN MIN(T.TrimKey) END AS TrimKey
-        FROM IdentityCandidates T
+        FROM #IdentityCandidates T
         WHERE T.ModelKey = E.Model
           AND LEFT(E.Trim, LEN(T.TrimKey) + 1) = T.TrimKey + N' '
           AND LEN(T.TrimKey) - LEN(REPLACE(T.TrimKey, N' ', N'')) >= 1
           AND NOT EXISTS
           (
-              SELECT 1 FROM IdentityCandidates X
+              SELECT 1 FROM #IdentityCandidates X
               WHERE X.ModelKey = E.Model AND X.TrimKey <> T.TrimKey
                 AND (X.TrimKey = E.Trim OR LEFT(X.TrimKey, LEN(T.TrimKey) + 1) = T.TrimKey + N' ')
           )
           AND
           (
-              EXISTS (SELECT 1 FROM CatalogIdentityTrims C
+              EXISTS (SELECT 1 FROM #CatalogIdentityTrims C
                       WHERE C.ModelKey = T.ModelKey AND C.TrimKey = T.TrimKey)
               OR EXISTS
               (
-                  SELECT 1 FROM ObservedTrims B
+                  SELECT 1 FROM #ObservedTrims B
                   WHERE B.Model = E.Model AND B.Year = E.Year AND B.Trim = T.TrimKey
                     AND B.Samples >= 3
                     AND E.PriceBillion < B.MinPrice * 1.015
