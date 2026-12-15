@@ -403,7 +403,7 @@ public sealed partial class TelegramScanService
     {
         var name = (model + " " + trim).Trim();
         var cleaned = System.Text.RegularExpressions.Regex.Replace(name,
-            @"(?<!\S)(?:با\s+ر[یي]نگ|فور[یي]|صفر\s+[کك][یي]لومتر|فروش\s+فور[یي]|آماده\s+تحو[یي]ل)(?!\S)", " ");
+            @"(?<!\S)(?:با\s+ر[یي]نگ|فور[یي]|صفر\s+[کك][یي]لومتر|فروش\s+فور[یي]|آماده\s+تحو[یي]ل|برج|فردا[یي][یي])(?!\S)", " ");
         cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, @"\s+", " ").Trim();
         return string.IsNullOrWhiteSpace(cleaned) ? name : cleaned;
     }
@@ -416,11 +416,11 @@ public sealed partial class TelegramScanService
 
     private static DisplayIdentity ResolveDisplay(ArchiveComparisonResult row, Dictionary<string, string[]> catalog, HashSet<string> noise)
     {
-        var full = DisplayKey((row.Model + " " + row.Trim).Trim());
+        var full = DisplayKey(CleanApprovedCarName(row.Model, row.Trim));
         var model = catalog.Keys.Where(x => x.Length > 0 && (full == x || full.StartsWith(x + " ", StringComparison.Ordinal)))
             .OrderByDescending(x => x.Length).FirstOrDefault();
         if (model is null)
-            return new(row.Model, row.Trim);
+            return new(CleanApprovedCarName(row.Model, ""), string.IsNullOrWhiteSpace(row.Trim) ? "" : System.Text.RegularExpressions.Regex.Replace(row.Trim, @"(?<!\S)(?:برج|فردا[یي][یي])(?!\S)", " ").Trim());
         var remainder = full[model.Length..].Trim();
         var tokens = remainder.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var filtered = string.Join(" ", tokens.Where(x => !noise.Contains(x)));

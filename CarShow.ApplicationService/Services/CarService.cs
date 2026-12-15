@@ -376,6 +376,7 @@ namespace CarShow.ApplicationService.Services
                 .GroupBy(x => {
                     var name = Key(names.GetValueOrDefault(x.CarModelId!.Value, x.carModeName));
                     var family = candidates.FirstOrDefault(c => name == c || name.StartsWith(c + " ", StringComparison.Ordinal)) ?? name;
+                    if (System.Text.RegularExpressions.Regex.IsMatch(name, @"^(?:پژو\s*)?(?:207|۲۰۷|٢٠٧)(?:\s|$)")) family = "پژو ۲۰۷";
                     return new { x.CompanyId, Family = family };
                 })
                 .Select(g => new { g.Key.CompanyId, Company = g.First().CompanyName, Title = g.Key.Family,
