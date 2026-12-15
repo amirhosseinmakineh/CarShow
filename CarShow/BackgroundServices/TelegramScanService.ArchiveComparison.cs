@@ -110,9 +110,15 @@ public sealed partial class TelegramScanService
             throw new InvalidOperationException(
                 $"SQL approved {invalid.Model} / {invalid.Trim} / {invalid.Year} without a reference price.");
 
+        var catalogRows = await _db.Catalog.AsNoTracking().Where(x => !x.IsDelete)
+            .Select(x => new { x.CarName, x.TrimName }).ToListAsync(ct);
+        var displayCatalog = catalogRows.GroupBy(x => DisplayKey(x.CarName))
+            .ToDictionary(g => g.Key, g => g.Select(x => DisplayKey(x.TrimName))
+                .Where(x => x.Length > 0).Distinct().ToArray());
+        var displays = approved.ToDictionary(x => x, x => ResolveDisplay(x, displayCatalog));
         var skipped = refreshCars && approved.Count == 0;
         var refresh = refreshCars && !skipped
-            ? await SaveReferenceCarsAsync(approved, ct)
+            ? await SaveReferenceCarsAsync(approved, displays, ct)
             : new ReferenceRefresh(0, 0, [], await CountActiveReferenceCarsAsync(ct));
 
         var elapsed = watch.ElapsedMilliseconds;
@@ -148,10 +154,10 @@ public sealed partial class TelegramScanService
             SavedCars = refresh.Inserted,
             References = approved.Select(x => new
             {
-                Name = (x.Model + " " + x.Trim).Trim(),
+                Name = CleanApprovedCarName(displays[x].Model, displays[x].Trim),
                 x.CompanyName,
-                ModelName = x.Model,
-                TipName = x.Trim,
+                ModelName = displays[x].Model,
+                TipName = displays[x].Trim,
                 Year = x.Year.ToString(CultureInfo.InvariantCulture),
                 AdvertisementCount = x.ValidCount,
                 x.ReferencePriceBillion
@@ -175,31 +181,22 @@ public sealed partial class TelegramScanService
     private sealed record ReferenceRefresh(int Deleted, int Inserted, List<RetainedCar> Retained, int Active);
 
     private async Task<ReferenceRefresh> SaveReferenceCarsAsync(
-        IReadOnlyList<ArchiveComparisonResult> approved, CancellationToken ct)
+        IReadOnlyList<ArchiveComparisonResult> approved, IReadOnlyDictionary<ArchiveComparisonResult, DisplayIdentity> displays, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
         var cars = new Dictionary<string, Car>(StringComparer.Ordinal);
         var identities = new Dictionary<string, ArchiveComparisonResult>(StringComparer.Ordinal);
-        var catalogRows = await _db.Catalog.AsNoTracking().Where(x => !x.IsDelete)
-            .Select(x => new { x.CarName, x.TrimName }).ToListAsync(ct);
-        var displayCatalog = catalogRows.GroupBy(x => DisplayKey(x.CarName))
-            .ToDictionary(g => g.Key, g => g.Select(x => DisplayKey(x.TrimName))
-                .Where(x => x.Length > 0).Distinct().ToArray());
-        var displayTrims = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var row in approved.OrderBy(x => x.Model, StringComparer.Ordinal)
                      .ThenBy(x => x.Trim, StringComparer.Ordinal).ThenBy(x => x.Year)
                      .ThenBy(x => x.TotalCount).ThenBy(x => x.ReferencePriceToman)
                      .ThenBy(x => x.MinPriceBillion).ThenBy(x => x.MaxPriceBillion))
         {
-            var modelKey = DisplayKey(row.CatalogModelName ?? row.Model);
-            var displayTrim = ResolveDisplayTrim(row.Trim, displayCatalog.GetValueOrDefault(modelKey) ?? []);
-            var car = CreateReferenceCar(row, now, displayTrim);
+            var car = CreateReferenceCar(row, now, displays[row]);
             var baseSlug = car.Slug;
             for (var suffix = 2; cars.ContainsKey(car.Slug); suffix++)
                 car.Slug = baseSlug + "-" + suffix.ToString(CultureInfo.InvariantCulture);
             cars.Add(car.Slug, car);
             identities.Add(car.Slug, row);
-            displayTrims.Add(car.Slug, displayTrim);
         }
 
         await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -222,7 +219,7 @@ public sealed partial class TelegramScanService
             foreach (var (slug, car) in cars)
             {
                 var row = identities[slug];
-                var modelName = row.CatalogModelName ?? row.Model;
+                var modelName = displays[row].Model;
                 var modelKey = LookupKey(modelName);
                 if (!modelLookup.TryGetValue(modelKey, out var model))
                 {
@@ -234,7 +231,7 @@ public sealed partial class TelegramScanService
                 car.CarModel = model;
                 car.ImageName = model.ImageName ?? string.Empty;
 
-                var displayTrim = displayTrims[slug];
+                var displayTrim = displays[row].Trim;
                 if (!string.IsNullOrWhiteSpace(displayTrim))
                 {
                 var tipKey = LookupKey(displayTrim);
@@ -368,9 +365,9 @@ public sealed partial class TelegramScanService
     private Task<int> CountActiveReferenceCarsAsync(CancellationToken ct)
         => _db.Cars.CountAsync(x => x.IsReferenceApproved && !x.IsDelete, ct);
 
-    private static Car CreateReferenceCar(ArchiveComparisonResult row, DateTime now, string displayTrim) => new()
+    private static Car CreateReferenceCar(ArchiveComparisonResult row, DateTime now, DisplayIdentity display) => new()
     {
-        Name = CleanApprovedCarName(row.Model, displayTrim),
+        Name = CleanApprovedCarName(display.Model, display.Trim),
         Slug = ReferenceSlug(row.Model, row.Trim, row.Year.ToString(CultureInfo.InvariantCulture)),
         MarketPrice = row.ReferencePriceToman!.Value,
         IsReferenceApproved = true,
@@ -381,8 +378,9 @@ public sealed partial class TelegramScanService
         {
             Type = "TelegramPriceReference",
             row.CompanyName,
-            ModelName = row.Model,
-            TipName = displayTrim,
+            ModelName = display.Model,
+            IdentityModel = row.Model,
+            TipName = display.Trim,
             IdentityTrim = row.Trim,
             Year = row.Year.ToString(CultureInfo.InvariantCulture),
             YearCalendar = "Gregorian",
@@ -410,6 +408,23 @@ public sealed partial class TelegramScanService
     private static string DisplayKey(string value) =>
         System.Text.RegularExpressions.Regex.Replace(value.Trim().Replace('ي', 'ی').Replace('ك', 'ک')
             .Replace('\u200c', ' ').ToLowerInvariant(), @"\s+", " ");
+
+    private sealed record DisplayIdentity(string Model, string Trim);
+
+    private static DisplayIdentity ResolveDisplay(ArchiveComparisonResult row, Dictionary<string, string[]> catalog)
+    {
+        var full = DisplayKey((row.Model + " " + row.Trim).Trim());
+        var model = catalog.Keys.Where(x => x.Length > 0 && (full == x || full.StartsWith(x + " ", StringComparison.Ordinal)))
+            .OrderByDescending(x => x.Length).FirstOrDefault();
+        if (model is null)
+            return new(row.Model, row.Trim);
+        var remainder = full[model.Length..].Trim();
+        var trim = ResolveDisplayTrim(remainder, catalog[model]);
+        // Preserve the original display when no catalog trim supports splitting the model.
+        if (DisplayKey(row.Model) != model && !catalog[model].Contains(trim, StringComparer.Ordinal) && remainder.Length > 0)
+            return new(row.Model, row.Trim);
+        return new(model, trim);
+    }
 
     private static string ResolveDisplayTrim(string trim, string[] candidates)
     {
@@ -450,7 +465,7 @@ public sealed partial class TelegramScanService
                 root.TryGetProperty("ModelName", out var model) && model.ValueKind == JsonValueKind.String &&
                 root.TryGetProperty("TipName", out var trim) && trim.ValueKind == JsonValueKind.String &&
                 root.TryGetProperty("Year", out var year) && year.ValueKind is JsonValueKind.String or JsonValueKind.Number)
-                return ReferenceSlug(model.GetString()!, root.TryGetProperty("IdentityTrim", out var identityTrim) && identityTrim.ValueKind == JsonValueKind.String ? identityTrim.GetString()! : trim.GetString()!, year.ToString());
+                return ReferenceSlug(root.TryGetProperty("IdentityModel", out var identityModel) && identityModel.ValueKind == JsonValueKind.String ? identityModel.GetString()! : model.GetString()!, root.TryGetProperty("IdentityTrim", out var identityTrim) && identityTrim.ValueKind == JsonValueKind.String ? identityTrim.GetString()! : trim.GetString()!, year.ToString());
         }
         catch (JsonException)
         {
