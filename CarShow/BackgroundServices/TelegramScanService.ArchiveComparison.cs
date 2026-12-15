@@ -180,17 +180,26 @@ public sealed partial class TelegramScanService
         var now = DateTime.UtcNow;
         var cars = new Dictionary<string, Car>(StringComparer.Ordinal);
         var identities = new Dictionary<string, ArchiveComparisonResult>(StringComparer.Ordinal);
+        var catalogRows = await _db.Catalog.AsNoTracking().Where(x => !x.IsDelete)
+            .Select(x => new { x.CarName, x.TrimName }).ToListAsync(ct);
+        var displayCatalog = catalogRows.GroupBy(x => DisplayKey(x.CarName))
+            .ToDictionary(g => g.Key, g => g.Select(x => DisplayKey(x.TrimName))
+                .Where(x => x.Length > 0).Distinct().ToArray());
+        var displayTrims = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var row in approved.OrderBy(x => x.Model, StringComparer.Ordinal)
                      .ThenBy(x => x.Trim, StringComparer.Ordinal).ThenBy(x => x.Year)
                      .ThenBy(x => x.TotalCount).ThenBy(x => x.ReferencePriceToman)
                      .ThenBy(x => x.MinPriceBillion).ThenBy(x => x.MaxPriceBillion))
         {
-            var car = CreateReferenceCar(row, now);
+            var modelKey = DisplayKey(row.CatalogModelName ?? row.Model);
+            var displayTrim = ResolveDisplayTrim(row.Trim, displayCatalog.GetValueOrDefault(modelKey) ?? []);
+            var car = CreateReferenceCar(row, now, displayTrim);
             var baseSlug = car.Slug;
             for (var suffix = 2; cars.ContainsKey(car.Slug); suffix++)
                 car.Slug = baseSlug + "-" + suffix.ToString(CultureInfo.InvariantCulture);
             cars.Add(car.Slug, car);
             identities.Add(car.Slug, row);
+            displayTrims.Add(car.Slug, displayTrim);
         }
 
         await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -225,12 +234,13 @@ public sealed partial class TelegramScanService
                 car.CarModel = model;
                 car.ImageName = model.ImageName ?? string.Empty;
 
-                if (!string.IsNullOrWhiteSpace(row.Trim))
+                var displayTrim = displayTrims[slug];
+                if (!string.IsNullOrWhiteSpace(displayTrim))
                 {
-                var tipKey = LookupKey(row.Trim);
+                var tipKey = LookupKey(displayTrim);
                 if (!tipLookup.TryGetValue(tipKey, out var tip))
                 {
-                    tip = new Tip { Name = row.Trim };
+                    tip = new Tip { Name = displayTrim };
                     _db.Tips.Add(tip);
                     tipLookup.Add(tipKey, tip);
                 }
@@ -358,9 +368,9 @@ public sealed partial class TelegramScanService
     private Task<int> CountActiveReferenceCarsAsync(CancellationToken ct)
         => _db.Cars.CountAsync(x => x.IsReferenceApproved && !x.IsDelete, ct);
 
-    private static Car CreateReferenceCar(ArchiveComparisonResult row, DateTime now) => new()
+    private static Car CreateReferenceCar(ArchiveComparisonResult row, DateTime now, string displayTrim) => new()
     {
-        Name = CleanApprovedCarName(row.Model, row.Trim),
+        Name = CleanApprovedCarName(row.Model, displayTrim),
         Slug = ReferenceSlug(row.Model, row.Trim, row.Year.ToString(CultureInfo.InvariantCulture)),
         MarketPrice = row.ReferencePriceToman!.Value,
         IsReferenceApproved = true,
@@ -372,7 +382,8 @@ public sealed partial class TelegramScanService
             Type = "TelegramPriceReference",
             row.CompanyName,
             ModelName = row.Model,
-            TipName = row.Trim,
+            TipName = displayTrim,
+            IdentityTrim = row.Trim,
             Year = row.Year.ToString(CultureInfo.InvariantCulture),
             YearCalendar = "Gregorian",
             row.PersianYear,
@@ -396,6 +407,28 @@ public sealed partial class TelegramScanService
         return string.IsNullOrWhiteSpace(cleaned) ? name : cleaned;
     }
 
+    private static string DisplayKey(string value) =>
+        System.Text.RegularExpressions.Regex.Replace(value.Trim().Replace('ي', 'ی').Replace('ك', 'ک')
+            .Replace('\u200c', ' ').ToLowerInvariant(), @"\s+", " ");
+
+    private static string ResolveDisplayTrim(string trim, string[] candidates)
+    {
+        var key = DisplayKey(trim);
+        if (candidates.Contains(key, StringComparer.Ordinal))
+            return trim;
+        var matches = candidates.Where(x => key.StartsWith(x + " ", StringComparison.Ordinal))
+            .OrderByDescending(x => x.Length).ToArray();
+        if (matches.Length == 0)
+            return trim;
+        var best = matches[0];
+        // Do not shorten a trim when the catalog contains a competing extension
+        // that is not represented by the selected prefix.
+        if (candidates.Any(x => x.StartsWith(best + " ", StringComparison.Ordinal)
+            && !key.StartsWith(x + " ", StringComparison.Ordinal) && key != x))
+            return trim;
+        return best;
+    }
+
     private static string LookupKey(string name) => name.Trim().Replace('ي', 'ی').Replace('ك', 'ک')
         .ToUpperInvariant();
 
@@ -417,7 +450,7 @@ public sealed partial class TelegramScanService
                 root.TryGetProperty("ModelName", out var model) && model.ValueKind == JsonValueKind.String &&
                 root.TryGetProperty("TipName", out var trim) && trim.ValueKind == JsonValueKind.String &&
                 root.TryGetProperty("Year", out var year) && year.ValueKind is JsonValueKind.String or JsonValueKind.Number)
-                return ReferenceSlug(model.GetString()!, trim.GetString()!, year.ToString());
+                return ReferenceSlug(model.GetString()!, root.TryGetProperty("IdentityTrim", out var identityTrim) && identityTrim.ValueKind == JsonValueKind.String ? identityTrim.GetString()! : trim.GetString()!, year.ToString());
         }
         catch (JsonException)
         {
