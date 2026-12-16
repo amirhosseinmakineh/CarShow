@@ -144,6 +144,8 @@ public sealed partial class TelegramScanService
             approvedGroups = primaryApprovedCount,
             secondaryMergedCount = primaryApprovedCount - approved.Count,
             secondaryDecisions = secondary.Decisions,
+            referenceEvidence = new { SingleSample = approved.Count(x => x.ValidCount == 1), MultipleSamples = approved.Count(x => x.ValidCount > 1), MissingCompany = approved.Count(x => !x.CompanyId.HasValue) },
+            suspiciousPriceCandidates = FindRepeatedRejectedPrices(rejected),
             rejectedGroups = rejected.Count,
             deletedCars = refresh.Deleted,
             insertedCars = refresh.Inserted,
@@ -167,7 +169,8 @@ public sealed partial class TelegramScanService
                 Year = x.Year.ToString(CultureInfo.InvariantCulture),
                 AdvertisementCount = x.ValidCount,
                 CanonicalIdentity = CanonicalReferenceIdentity(x.Model, x.Trim, x.Year),
-                x.ReferencePriceBillion
+                x.ReferencePriceBillion,
+                EvidenceLevel = x.ValidCount == 1 ? "SingleSample" : "MultipleSamples"
             }).ToList(),
             RejectedReferences = rejected.Select(x => new
             {
@@ -184,7 +187,16 @@ public sealed partial class TelegramScanService
         };
     }
 
-    public sealed record SecondaryDecision(string Identity, int InputCount, string Status);
+    public sealed record SecondaryDecision(string Identity, int InputCount, string Status, string Reason,
+        IReadOnlyList<ArchiveComparisonResult> Inputs, IReadOnlyList<ArchiveComparisonResult> Outputs, decimal? SpreadPercent);
+    public static object[] FindRepeatedRejectedPrices(IEnumerable<ArchiveComparisonResult> rows) =>
+        rows.Where(x => x.Status == "PriceSpreadExceeded")
+            .SelectMany(x => new[] { x.MinPriceBillion, x.MaxPriceBillion }.Distinct()
+                .Where(p => p is > 0).Select(p => new { Price = p, Row = x }))
+            .GroupBy(x => x.Price)
+            .Where(g => g.Select(x => x.Row.CatalogModelName ?? x.Row.Model).Distinct(StringComparer.Ordinal).Count() >= 3)
+            .OrderByDescending(g => g.Count()).ThenBy(g => g.Key)
+            .Select(g => (object)new { PriceBillion = g.Key, Reason = "RepeatedRejectedExtremeAcrossModels", Groups = g.Select(x => x.Row).ToArray() }).ToArray();
     public static (List<ArchiveComparisonResult> Rows, List<SecondaryDecision> Decisions) ConsolidateReferenceGroups(IEnumerable<ArchiveComparisonResult> rows)
     {
         var output = new List<ArchiveComparisonResult>();
@@ -193,20 +205,25 @@ public sealed partial class TelegramScanService
         {
             var items = group.ToList();
             if (items.Count == 1) { output.Add(items[0]); continue; }
-            var valid = group.Key.CompanyId.HasValue && items.All(x => x.Status == ApprovedStatus && x.ValidCount > 0
+            var valid = items.All(x => x.Status == ApprovedStatus && x.ValidCount > 0
                 && x.ReferencePriceBillion is > 0 && x.MinPriceBillion is > 0 && x.MaxPriceBillion is > 0
                 && x.MinPriceBillion <= x.ReferencePriceBillion && x.ReferencePriceBillion <= x.MaxPriceBillion);
-            if (!valid || items.Max(x => x.MaxPriceBillion) >= items.Min(x => x.MinPriceBillion) * 1.015m)
+            var min = items.Min(x => x.MinPriceBillion);
+            var max = items.Max(x => x.MaxPriceBillion);
+            decimal? spread = min is > 0 && max.HasValue ? (max.Value / min.Value - 1m) * 100m : null;
+            var reason = !group.Key.CompanyId.HasValue ? "MissingCompanyId" : !valid ? "InvalidPriceEvidence" :
+                max >= min * 1.015m ? "PriceSpreadExceeded" : null;
+            if (reason != null)
             {
                 output.AddRange(items);
-                decisions.Add(new(group.Key.Identity, items.Count, "KeptSeparatePriceOrEvidenceConflict"));
+                decisions.Add(new(group.Key.Identity, items.Count, "KeptSeparatePriceOrEvidenceConflict", reason, items, items, spread));
                 continue;
             }
             // Keep the strongest existing reference; do not invent sample counts or double-count overlapping ads.
             var winner = items.OrderByDescending(x => x.ValidCount).ThenBy(x => x.ReferencePriceBillion)
                 .ThenBy(x => x.Model, StringComparer.Ordinal).ThenBy(x => x.Trim, StringComparer.Ordinal).First();
             output.Add(winner);
-            decisions.Add(new(group.Key.Identity, items.Count, "Consolidated"));
+            decisions.Add(new(group.Key.Identity, items.Count, "Consolidated", "StrongestExistingReference", items, new[] { winner }, spread));
         }
         return (output, decisions);
     }
