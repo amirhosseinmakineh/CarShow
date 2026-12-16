@@ -36,4 +36,7 @@
     <Content Include="Data/Seed/*.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="TelegramCarScanner.Tests" />
+  </ItemGroup>
 </Project>
