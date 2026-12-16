@@ -36,6 +36,14 @@ internal static class ArchiveComparisonChecks
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { CompanyId=2 } }).Rows.Count == 2, "Phase 3: company preserved");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { Trim="اتومات پانوراما" } }).Rows.Count == 2, "Phase 3: gearbox preserved");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { MaxPriceBillion=4.08m } }).Rows.Count == 2, "Phase 3: full sample spread protected");
+        var audit = TelegramScanService.ConsolidateReferenceGroups(new[] { a,b }).Decisions.Single();
+        check(audit.Inputs.Count == 2 && audit.Outputs.Single() == b && audit.SpreadPercent == 1m, "Phase 3 audit: input output and spread");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a with { CompanyId=null },b with { CompanyId=null } }).Decisions.Single().Reason == "MissingCompanyId", "Phase 3 audit: missing company");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { ValidCount=0 } }).Decisions.Single().Reason == "InvalidPriceEvidence", "Phase 3 audit: invalid evidence");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { MaxPriceBillion=4.08m } }).Decisions.Single().Reason == "PriceSpreadExceeded", "Phase 3 audit: price conflict");
+        var extremes = new[] { a,b,Sample("Other","",5m) }.Select((x,i) => x with { Model="Model"+i, Status="PriceSpreadExceeded", MinPriceBillion=2.178m }).ToArray();
+        check(TelegramScanService.FindRepeatedRejectedPrices(extremes).Length == 1, "Phase 3 audit: repeated rejected extreme");
+        check(TelegramScanService.FindRepeatedRejectedPrices(extremes.Take(2)).Length == 0, "Phase 3 audit: insufficient cross-model evidence");
         var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "ArchiveComparison.sql"));
         check(sql.Contains("FROM CatalogLookup L") && sql.Contains("F.CleanModel AS Model"),
             "Archive SQL includes catalog lookup and cleaned model");
