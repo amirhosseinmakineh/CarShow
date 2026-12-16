@@ -41,6 +41,15 @@ Archive AS
     ) V
     WHERE A.RowNum = 1
       AND M.Version = 2
+      AND NOT ( (M.OriginalText IS NOT NULL) AND (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) = 1 AND EXISTS (
+          SELECT 1 FROM (VALUES (TRANSLATE(REPLACE(REPLACE(REPLACE(M.OriginalText, NCHAR(8204), N' '), NCHAR(13), N' '), NCHAR(10), N' '), N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يك', N'01234567890123456789یک'))) T(TextValue)
+          WHERE T.TextValue LIKE N'%[1-9][0-9] هزار کیلومتر%'
+             OR T.TextValue LIKE N'%[1-9] هزار کیلومتر%'
+             OR T.TextValue LIKE N'%[1-9][0-9][0-9][0-9] کیلومتر%'
+             OR T.TextValue LIKE N'%[1-9][0-9][0-9][0-9][0-9] کیلومتر%'
+             OR T.TextValue LIKE N'%کارکرد%[1-9] هزار%'
+             OR T.TextValue LIKE N'%کارکرد%[1-9][0-9] هزار%'
+      ))
 ),
 UniqueAds AS
 (
