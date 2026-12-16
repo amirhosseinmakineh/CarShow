@@ -52,6 +52,15 @@ foreach (var (raw, expected) in new (string, string?)[] {
     ("قیمت 3060\nقیمت 3200", null)
 })
     Check(Parse("دنا سفید مدل 1405\n" + raw, "دنا")[0].Price == expected, "Phase 1: " + raw);
+foreach (var (raw, expected) in new (string, string?)[] {
+    ("2/005💵", "2005"), ("2/778💵", "2778"), ("4/220💵", "4220"),
+    ("4/585💵", "4585"), ("2690/000/000", "2690"), ("4400/000/000", "4400"),
+    ("قیمت : 4/600 💵 تحویل : فردایی کفی", "4600"),
+    ("قیمت ۳۳۵۰🔥", "3350"), ("قیمت ۴/۲۲۰/۰۰۰🔥 📞", "4220"),
+    ("۱/۰۰۰ آمپر", null), ("کارت طلایی ۵۰ میلیونی", null),
+    ("خوش قیمت 09133644083", null), ("قیمت 3060\nقیمت 3200", null)
+})
+    Check(Parse("دنا سفید مدل 1405\n" + raw, "دنا")[0].Price == expected, "Phase 1.1: " + raw);
 var extractArchive = parser.GetMethod("ExtractArchive", BindingFlags.NonPublic | BindingFlags.Static)!;
 System.Text.Json.JsonElement ExtractArchive(string message)
 {
