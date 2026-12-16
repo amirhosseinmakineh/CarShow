@@ -110,6 +110,9 @@ public sealed partial class TelegramScanService
             throw new InvalidOperationException(
                 $"SQL approved {invalid.Model} / {invalid.Trim} / {invalid.Year} without a reference price.");
 
+        var primaryApprovedCount = approved.Count;
+        var secondary = ConsolidateReferenceGroups(approved);
+        approved = secondary.Rows;
         var catalogRows = await _db.Catalog.AsNoTracking().Where(x => !x.IsDelete)
             .Select(x => new { x.CarName, x.TrimName }).ToListAsync(ct);
         var displayCatalog = catalogRows.GroupBy(x => DisplayKey(x.CarName))
@@ -138,7 +141,9 @@ public sealed partial class TelegramScanService
         return new TelegramScanOutcome(200, new
         {
             totalGroups = results.Count,
-            approvedGroups = approved.Count,
+            approvedGroups = primaryApprovedCount,
+            secondaryMergedCount = primaryApprovedCount - approved.Count,
+            secondaryDecisions = secondary.Decisions,
             rejectedGroups = rejected.Count,
             deletedCars = refresh.Deleted,
             insertedCars = refresh.Inserted,
@@ -177,6 +182,33 @@ public sealed partial class TelegramScanService
             ReferenceCount = approved.Count,
             SavedCars = refresh.Inserted
         };
+    }
+
+    public sealed record SecondaryDecision(string Identity, int InputCount, string Status);
+    public static (List<ArchiveComparisonResult> Rows, List<SecondaryDecision> Decisions) ConsolidateReferenceGroups(IEnumerable<ArchiveComparisonResult> rows)
+    {
+        var output = new List<ArchiveComparisonResult>();
+        var decisions = new List<SecondaryDecision>();
+        foreach (var group in rows.GroupBy(x => (x.CompanyId, x.CompanyName, x.Year, Identity: CanonicalReferenceIdentity(x.Model, x.Trim, x.Year))))
+        {
+            var items = group.ToList();
+            if (items.Count == 1) { output.Add(items[0]); continue; }
+            var valid = group.Key.CompanyId.HasValue && items.All(x => x.Status == ApprovedStatus && x.ValidCount > 0
+                && x.ReferencePriceBillion is > 0 && x.MinPriceBillion is > 0 && x.MaxPriceBillion is > 0
+                && x.MinPriceBillion <= x.ReferencePriceBillion && x.ReferencePriceBillion <= x.MaxPriceBillion);
+            if (!valid || items.Max(x => x.MaxPriceBillion) >= items.Min(x => x.MinPriceBillion) * 1.015m)
+            {
+                output.AddRange(items);
+                decisions.Add(new(group.Key.Identity, items.Count, "KeptSeparatePriceOrEvidenceConflict"));
+                continue;
+            }
+            // Keep the strongest existing reference; do not invent sample counts or double-count overlapping ads.
+            var winner = items.OrderByDescending(x => x.ValidCount).ThenBy(x => x.ReferencePriceBillion)
+                .ThenBy(x => x.Model, StringComparer.Ordinal).ThenBy(x => x.Trim, StringComparer.Ordinal).First();
+            output.Add(winner);
+            decisions.Add(new(group.Key.Identity, items.Count, "Consolidated"));
+        }
+        return (output, decisions);
     }
 
     private sealed record RetainedCar(long CarId, bool HasPriceHistory, bool HasOrders, bool Active);
