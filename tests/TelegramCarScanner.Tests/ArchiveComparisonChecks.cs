@@ -15,6 +15,16 @@ internal static class ArchiveComparisonChecks
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        string Identity(string model, string trim, int year = 2026) =>
+            TelegramScanService.CanonicalReferenceIdentity(model, trim, year);
+        check(Identity("207 هیدرو", "") == Identity("پژو ۲۰۷", "هیدرولیک روز🔥"), "Phase 2: Peugeot aliases and noise");
+        check(Identity("207 پانا دنده", "") == Identity("۲۰۷", "دستی پانوراما"), "Phase 2: manual panorama aliases");
+        check(Identity("207", "اتومات پانا") != Identity("207", "دنده پانا"), "Phase 2: gearbox preserved");
+        check(Identity("207", "دنده فلز") != Identity("207", "دنده پانا"), "Phase 2: roof preserved");
+        check(Identity("207", "tu3") != Identity("207", "tu5"), "Phase 2: engine preserved");
+        check(Identity("دنا", "۶ دنده فردایی") == Identity("دنا", "6 سرعته روووز"), "Phase 2: Dena aliases");
+        check(Identity("دنا", "6 دنده", 2025) != Identity("دنا", "6 دنده", 2026), "Phase 2: year preserved");
+        check(Identity("207", "اتومات تیتانیوم") != Identity("207", "اتومات"), "Phase 2: equipment preserved");
         var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "ArchiveComparison.sql"));
         check(sql.Contains("FROM CatalogLookup L") && sql.Contains("F.CleanModel AS Model"),
             "Archive SQL includes catalog lookup and cleaned model");
