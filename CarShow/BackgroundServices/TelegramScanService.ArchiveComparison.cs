@@ -59,6 +59,9 @@ public sealed partial class TelegramScanService
         {
             results.Add(new ArchiveComparisonResult
             {
+                ExactSum = reader.GetDecimal(reader.GetOrdinal("ExactSum")),
+                ExactMin = reader.GetDecimal(reader.GetOrdinal("ExactMin")),
+                ExactMax = reader.GetDecimal(reader.GetOrdinal("ExactMax")),
                 CompanyId = reader.IsDBNull(companyId) ? null : reader.GetInt64(companyId),
                 CompanyName = reader.IsDBNull(companyName) ? null : reader.GetString(companyName),
                 CatalogModelName = reader.IsDBNull(catalogModelName) ? null : reader.GetString(catalogModelName),
@@ -110,6 +113,8 @@ public sealed partial class TelegramScanService
             throw new InvalidOperationException(
                 $"SQL approved {invalid.Model} / {invalid.Trim} / {invalid.Year} without a reference price.");
 
+        var primaryApprovedCount = approved.Count;
+        approved = MergeSecondaryReferences(approved);
         var catalogRows = await _db.Catalog.AsNoTracking().Where(x => !x.IsDelete)
             .Select(x => new { x.CarName, x.TrimName }).ToListAsync(ct);
         var displayCatalog = catalogRows.GroupBy(x => DisplayKey(x.CarName))
@@ -138,7 +143,9 @@ public sealed partial class TelegramScanService
         return new TelegramScanOutcome(200, new
         {
             totalGroups = results.Count,
-            approvedGroups = approved.Count,
+            approvedGroups = primaryApprovedCount,
+            secondaryMergedCount = primaryApprovedCount - approved.Count,
+            finalReferenceCount = approved.Count,
             rejectedGroups = rejected.Count,
             deletedCars = refresh.Deleted,
             insertedCars = refresh.Inserted,
@@ -177,6 +184,45 @@ public sealed partial class TelegramScanService
             ReferenceCount = approved.Count,
             SavedCars = refresh.Inserted
         };
+    }
+
+    internal static List<ArchiveComparisonResult> MergeSecondaryReferences(IEnumerable<ArchiveComparisonResult> rows)
+    {
+        var output = new List<ArchiveComparisonResult>();
+        foreach (var group in rows.GroupBy(x => CanonicalReferenceIdentity(x.Model, x.Trim, x.Year), StringComparer.Ordinal))
+        {
+            var members = group.OrderBy(x => x.Model, StringComparer.Ordinal)
+                .ThenBy(x => x.Trim, StringComparer.Ordinal).ThenBy(x => x.ReferencePriceToman).ToList();
+            // Fail closed on conflicting prices or catalog identities; do not cherry-pick a cluster.
+            if (members.Count < 2 || members.Any(x => x.Status != ApprovedStatus || x.ValidCount <= 0 ||
+                    x.ExactMin <= 0 || x.ExactMax < x.ExactMin || x.ExactSum <= 0) ||
+                members.Select(x => x.CompanyName).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).Count() > 1 ||
+                members.Select(x => x.CatalogModelName).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).Count() > 1 ||
+                members.Max(x => x.ExactMax) >= members.Min(x => x.ExactMin) * 1.015m)
+            {
+                output.AddRange(members);
+                continue;
+            }
+            var count = members.Sum(x => x.ValidCount);
+            var sum = members.Sum(x => x.ExactSum);
+            var price = Math.Round(sum / count, 3, MidpointRounding.AwayFromZero);
+            var representative = members.OrderByDescending(x => x.CompanyId.HasValue)
+                .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.CatalogModelName)).First();
+            output.Add(representative with
+            {
+                TotalCount = members.Sum(x => x.TotalCount),
+                ValidCount = count,
+                RemovedCount = members.Sum(x => x.RemovedCount),
+                ExactSum = sum,
+                ExactMin = members.Min(x => x.ExactMin),
+                ExactMax = members.Max(x => x.ExactMax),
+                MinPriceBillion = members.Min(x => x.MinPriceBillion),
+                MaxPriceBillion = members.Max(x => x.MaxPriceBillion),
+                ReferencePriceBillion = price,
+                ReferencePriceToman = (long)(price * 1_000_000_000m)
+            });
+        }
+        return output;
     }
 
     private sealed record RetainedCar(long CarId, bool HasPriceHistory, bool HasOrders, bool Active);

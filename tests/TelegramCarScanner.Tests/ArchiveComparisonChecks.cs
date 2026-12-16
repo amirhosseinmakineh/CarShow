@@ -25,6 +25,25 @@ internal static class ArchiveComparisonChecks
         check(Identity("دنا", "۶ دنده فردایی") == Identity("دنا", "6 سرعته روووز"), "Phase 2: Dena aliases");
         check(Identity("دنا", "6 دنده", 2025) != Identity("دنا", "6 دنده", 2026), "Phase 2: year preserved");
         check(Identity("207", "اتومات تیتانیوم") != Identity("207", "اتومات"), "Phase 2: equipment preserved");
+        ArchiveComparisonResult Row(string model, string trim, decimal min, decimal max, decimal sum, int count = 1, int year = 2026) =>
+            new() { Model = model, Trim = trim, Year = year, Status = "Approved", ValidCount = count, TotalCount = count,
+                ExactMin = min, ExactMax = max, ExactSum = sum, MinPriceBillion = min, MaxPriceBillion = max,
+                ReferencePriceBillion = sum / count };
+        var first = Row("207 هیدرو", "", 3.05m, 3.06m, 6.11m, 2);
+        var second = Row("207", "هیدرولیک روز", 3.07m, 3.07m, 3.07m);
+        var merged = TelegramScanService.MergeSecondaryReferences(new[] { first, second });
+        check(merged.Count == 1 && merged[0].ValidCount == 3 && merged[0].ReferencePriceBillion == 3.06m,
+            "Phase 3: weighted exact sample sum and count");
+        check(TelegramScanService.MergeSecondaryReferences(new[] { first, second, Row("207", "هیدرو", 2.07m, 2.07m, 2.07m) }).Count == 3,
+            "Phase 3: conflicting identity is not merged");
+        var a = Row("207", "هیدرو", 2m, 2m, 2m);
+        var b = Row("207", "هیدرولیک", 2.03m, 2.03m, 2.03m);
+        check(TelegramScanService.MergeSecondaryReferences(new[] { a, b }).Count == 2, "Phase 3: exact 1.5 percent rejected");
+        check(TelegramScanService.MergeSecondaryReferences(new[] { a, b with { ExactMin = 2.029999999m, ExactMax = 2.029999999m, ExactSum = 2.029999999m } }).Count == 1, "Phase 3: below threshold");
+        check(TelegramScanService.MergeSecondaryReferences(new[] { a, b with { Year = 2025 } }).Count == 2, "Phase 3: different years");
+        check(TelegramScanService.MergeSecondaryReferences(new[] { a, b with { Trim = "اتوماتیک" } }).Count == 2, "Phase 3: different trims");
+        check(TelegramScanService.MergeSecondaryReferences(new[] { a, b with { ExactMin = 2.02m, ExactMax = 2.02m, ExactSum = 2.02m }, Row("207", "هیدرو روز", 2.04m, 2.04m, 2.04m) }).Count == 3, "Phase 3: no transitive chaining");
+        check(TelegramScanService.MergeSecondaryReferences(new[] { first with { CompanyName = "A" }, second with { CompanyName = "B" } }).Count == 2, "Phase 3: conflicting catalog companies");
         var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "ArchiveComparison.sql"));
         check(sql.Contains("FROM CatalogLookup L") && sql.Contains("F.CleanModel AS Model"),
             "Archive SQL includes catalog lookup and cleaned model");

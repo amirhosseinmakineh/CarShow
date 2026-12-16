@@ -244,6 +244,7 @@ PriceStatistics AS
         MIN(PriceBillion) AS MinPrice,
         MAX(PriceBillion) AS MaxPrice,
         AVG(PriceBillion) AS AveragePrice,
+        SUM(PriceBillion) AS ExactSum,
         AVG(
             CASE
                 WHEN PriceRank IN
@@ -322,6 +323,7 @@ SELECT
         THEN CAST(ROUND(F.AveragePrice, 3) * 1000000000 AS BIGINT)
     END AS ReferencePriceToman,
     F.Status,
+    F.ExactSum, F.MinPrice AS ExactMin, F.MaxPrice AS ExactMax,
     Company.CompanyId,
     C.CompanyName,
     C.CatalogModelName
