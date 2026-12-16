@@ -368,11 +368,11 @@ namespace CarShow.BackgroundServices
                         .Replace('٬', ',').Replace('٫', '.').Trim();
                     if (Regex.IsMatch(line, @"پیش\s*پرداخت|بیعانه|اقساط|قسط|ودیعه|کاور|لوازم|بیمه|مالیات|تخفیف"))
                         continue;
-                    var label = Regex.Match(line, @"(?:قیمت|مبلغ|نرخ)\s*[:：]?\s*");
+                    var label = Regex.Match(line, @"(?:^|[\s\p{S}])(?:قیمت|مبلغ|نرخ)\s*[:：]?\s*(?=\d)");
                     if (label.Success) line = line[(label.Index + label.Length)..];
                     else if (MileageRegex.IsMatch(line)) continue;
                     line = Regex.Split(line, @"کارکرد|کیلومتر|آمپر|امپر|تحویل|پلاک|شماره|تماس")[0];
-                    var whole = Regex.Replace(line, @"^[\s\p{S}\p{P}]+|[\s\p{S}\p{P}]+$", "");
+                    var whole = Regex.Replace(line, @"^[\s\p{S}\p{P}\p{M}\p{Cf}\uD800-\uDFFF]+|[\s\p{S}\p{P}\p{M}\p{Cf}\uD800-\uDFFF]+$", "");
                     var match = Regex.Match(whole, @"^(?<n>\d+(?:[/.,]\d+)*)(?:\s*(?<u>میلیارد|میلیون|تومان|تومن|ریال))?(?:\s*تومان)?$");
                     if (!match.Success)
                     {
@@ -383,7 +383,7 @@ namespace CarShow.BackgroundServices
                     var token = match.Groups["n"].Value;
                     var unit = match.Groups["u"].Value;
                     decimal amount;
-                    if (Regex.IsMatch(token, @"^\d{1,3}(?:[/.,]\d{3}){2,3}$|^\d{4}[/.,]\d{3}$"))
+                    if (Regex.IsMatch(token, @"^\d{1,3}(?:[/.,]\d{3}){2,3}$|^\d{4}[/.,]\d{3}(?:[/.,]\d{3})?$"))
                     {
                         if (!decimal.TryParse(Regex.Replace(token, @"\D", ""), NumberStyles.None, CultureInfo.InvariantCulture, out amount)) continue;
                         if (unit == "ریال") amount /= 10m;
