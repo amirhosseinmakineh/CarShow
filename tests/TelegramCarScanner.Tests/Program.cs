@@ -43,6 +43,15 @@ Check(NormalizeArchive("شاهین سفید 1405برج5", "شاهین") == "شا
 Check(NormalizeArchive("پژو 405", "پژو 405") == "پژو 405", "Numeric model preserved");
 Check(NormalizeArchive("آریزو 8 مشکی 403 تحویل 404", "آریزو 8") == "آریزو 8 مشکی 2024 تحویل 404", "Delivery year preserved");
 Check(Parse("دنا سفید مدل 1405\n3/385/000", "دنا")[0].Price == "3385", "Grouped price");
+foreach (var (raw, expected) in new (string, string?)[] {
+    ("۳/۰۶۰", "3060"), ("٣.٠٦٠", "3060"), ("3٫060", "3060"),
+    ("۳٬۰۶۰٬۰۰۰٬۰۰۰ تومان", "3060"), ("قیمت 3060000000", "3060"),
+    ("قیمت ۳/۰۶۰ کارکرد ۲۰۰۰", "3060"), ("کارکرد 3060", null),
+    ("بیعانه 3060", null), ("قیمت 50 میلیون", null),
+    ("قیمت 1405/06", null), ("09123456789", null),
+    ("قیمت 3060\nقیمت 3200", null)
+})
+    Check(Parse("دنا سفید مدل 1405\n" + raw, "دنا")[0].Price == expected, "Phase 1: " + raw);
 var extractArchive = parser.GetMethod("ExtractArchive", BindingFlags.NonPublic | BindingFlags.Static)!;
 System.Text.Json.JsonElement ExtractArchive(string message)
 {

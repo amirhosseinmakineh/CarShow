@@ -361,90 +361,72 @@ namespace CarShow.BackgroundServices
             private static string ExtractPrice(string block)
             {
                 var candidates = new HashSet<decimal>();
+                var explicitUnits = new HashSet<decimal>();
                 foreach (var rawLine in block.Split('\n'))
                 {
-                    var normalized = PhoneRegex.Replace(NormalizeText(rawLine), " ");
-                    if (Regex.IsMatch(normalized, @"پیش\s*پرداخت|بیعانه|اقساط|قسط|ودیعه|کاور|لوازم|بیمه|مالیات"))
+                    var line = PhoneRegex.Replace(NormalizeText(rawLine), " ")
+                        .Replace('٬', ',').Replace('٫', '.').Trim();
+                    if (Regex.IsMatch(line, @"پیش\s*پرداخت|بیعانه|اقساط|قسط|ودیعه|کاور|لوازم|بیمه|مالیات|تخفیف"))
                         continue;
-                    // Mileage and asking price can coexist on one line. Only accept a
-                    // numeric token on such lines when an explicit price label exists.
-                    var labelled = Regex.IsMatch(normalized, @"قیمت|مبلغ|نرخ|فروش");
-                    if (MileageRegex.IsMatch(normalized) && !labelled) continue;
-                    foreach (Match match in ExplicitPriceRegex.Matches(normalized))
-                        if (CarPriceReferenceBuilder.TryConvertPrice(match.Value, out var price))
-                            candidates.Add(price);
-                    foreach (Match match in ColloquialPriceRegex.Matches(normalized))
+                    var label = Regex.Match(line, @"(?:قیمت|مبلغ|نرخ)\s*[:：]?\s*");
+                    if (label.Success) line = line[(label.Index + label.Length)..];
+                    else if (MileageRegex.IsMatch(line)) continue;
+                    line = Regex.Split(line, @"کارکرد|کیلومتر|آمپر|امپر|تحویل|پلاک|شماره|تماس")[0];
+                    var whole = Regex.Replace(line, @"^[\s\p{S}\p{P}]+|[\s\p{S}\p{P}]+$", "");
+                    var match = Regex.Match(whole, @"^(?<n>\d+(?:[/.,]\d+)*)(?:\s*(?<u>میلیارد|میلیون|تومان|تومن|ریال))?(?:\s*تومان)?$");
+                    if (!match.Success)
                     {
-                        var amount = match.Groups["amount"].Value.Replace('/', '.').Replace(',', '.');
-                        if (decimal.TryParse(amount, NumberStyles.Number, CultureInfo.InvariantCulture, out var number)
-                            && number >= 1m && number < 100m)
-                            candidates.Add(number);
+                        // An inline shorthand is accepted only at the end of a vehicle line.
+                        match = Regex.Match(whole, @"(?<![\d/.,])(?<n>\d{1,2}[/.,]\d{3})\s*$");
+                        if (!match.Success || Regex.IsMatch(whole, @"مدل\s*$|سال\s*$|کد|تاریخ|برج\s*\d{1,2}\s*$")) continue;
                     }
-                    // A bare figure must be on its own line, have a price label,
-                    // or follow a price marker. Never treat a date as a price.
-                    var priceLine = Regex.Replace(normalized, @"[\p{S}\uFE0F\s]", "");
-                    if (Regex.IsMatch(priceLine, @"^\d{1,4}(?:[/.,]\d{3}){2,3}$|^\d{4}[/.,]\d{3}$"))
+                    var token = match.Groups["n"].Value;
+                    var unit = match.Groups["u"].Value;
+                    decimal amount;
+                    if (Regex.IsMatch(token, @"^\d{1,3}(?:[/.,]\d{3}){2,3}$|^\d{4}[/.,]\d{3}$"))
                     {
-                        var digits = Regex.Replace(priceLine, @"\D", "");
-                        if (decimal.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var grouped))
-                        {
-                            var billion = digits.Length >= 9 ? grouped / 1_000_000_000m : grouped / 1_000_000m;
-                            if (billion >= 1m && billion < 100m) candidates.Add(billion);
-                        }
-                        continue;
+                        if (!decimal.TryParse(Regex.Replace(token, @"\D", ""), NumberStyles.None, CultureInfo.InvariantCulture, out amount)) continue;
+                        if (unit == "ریال") amount /= 10m;
+                        else if (unit == "میلیون" || unit == "میلیارد") continue;
+                        amount /= amount >= 100_000_000m || unit == "تومان" || unit == "تومن" || unit == "ریال" ? 1_000_000_000m : 1_000_000m;
                     }
-                    var bareLine = Regex.IsMatch(priceLine, @"^\d{4,5}$|^\d{1,2}[/.,]\d{3}$|^\d{1,3}(?:,\d{3}){2,3}$");
-                    if (!labelled && !bareLine) continue;
-                    foreach (Match match in Regex.Matches(normalized,
-                        @"(?<![\p{L}\d])(?:\d{1,3}(?:,\d{3}){2,3}|\d{1,2}[/.,]\d{3}|\d{4,5})(?![\d])"))
+                    else
                     {
-                        var token = match.Value;
-                        if (Regex.IsMatch(token, @"^(?:13\d{2}|14\d{2}|20\d{2}|40[0-9])$")) continue;
-                        if (Regex.IsMatch(token, @"^\d{1,2}[/.,]\d{3}$"))
+                        if (!decimal.TryParse(token.Replace('/', '.').Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out amount)) continue;
+                        if (unit == "میلیون") amount /= 1000m;
+                        else if (unit == "ریال") amount /= 10_000_000_000m;
+                        else if (unit == "تومان" || unit == "تومن")
                         {
-                            var decimalText = token.Replace('/', '.').Replace(',', '.');
-                            if (decimal.TryParse(decimalText, NumberStyles.Number,
-                                CultureInfo.InvariantCulture, out var billion) &&
-                                billion >= 1m && billion < 100m)
-                                candidates.Add(billion);
-                            continue;
+                            if (amount >= 100_000_000m) amount /= 1_000_000_000m;
+                            else if (amount >= 1000m) amount /= 1000m;
+                            else if (amount >= 100m) continue;
                         }
-                        if (Regex.IsMatch(token, @"^\d{1,3}(?:,\d{3}){2,3}$"))
+                        else if (unit != "میلیارد")
                         {
-                            var digits = token.Replace(",", "");
-                            if (decimal.TryParse(digits, out var toman) && toman >= 1_000_000_000m)
-                                candidates.Add(toman / 1_000_000_000m);
-                            continue;
+                            if (Regex.IsMatch(token, @"^\d{1,2}[/.,]\d{3}$")) { }
+                            else if (Regex.IsMatch(token, @"^\d{4,5}$"))
+                            {
+                                if (!label.Success && Regex.IsMatch(token, @"^(?:13\d{2}|14\d{2}|20\d{2})$")) continue;
+                                amount /= 1000m;
+                            }
+                            else if (Regex.IsMatch(token, @"^\d{6,8}$")) amount /= 1_000_000m;
+                            else if (Regex.IsMatch(token, @"^\d{9,11}$")) amount /= 1_000_000_000m;
+                            else continue;
                         }
-                        if (CarPriceReferenceBuilder.TryConvertPrice(token, out var price))
-                            candidates.Add(price);
+                    }
+                    // Conservative full-vehicle asking-price floor; not a market valuation.
+                    if (amount >= 0.1m && amount < 1000m)
+                    {
+                        candidates.Add(amount);
+                        if (unit == "میلیارد" || ((unit == "تومان" || unit == "تومن") && amount < 100m && token.Length <= 5)) explicitUnits.Add(amount);
                     }
                 }
-                // Preserve the parsed unit for explicit and colloquial prices.
-                // A plain numeric price remains in millions (e.g. 4200).
-                // The reference builder accepts both formats through TryConvertPrice.
                 if (candidates.Count != 1) return null;
                 var candidate = candidates.Single();
-                foreach (var rawLine in block.Split('\n'))
-                {
-                    var normalized = PhoneRegex.Replace(NormalizeText(rawLine), " ");
-                    if (Regex.IsMatch(normalized, @"پیش\s*پرداخت|بیعانه|اقساط|قسط|ودیعه|کاور|لوازم|بیمه|مالیات"))
-                        continue;
-                    var explicitMatch = ExplicitPriceRegex.Match(normalized);
-                    if (explicitMatch.Success &&
-                        CarPriceReferenceBuilder.TryConvertPrice(explicitMatch.Value, out var explicitAmount) &&
-                        explicitAmount == candidate)
-                        return explicitMatch.Value;
-                    var colloquialMatch = ColloquialPriceRegex.Match(normalized);
-                    if (colloquialMatch.Success)
-                    {
-                        var amount = colloquialMatch.Groups["amount"].Value.Replace('/', '.').Replace(',', '.');
-                        if (decimal.TryParse(amount, NumberStyles.Number, CultureInfo.InvariantCulture, out var number)
-                            && number == candidate)
-                            return number.ToString(CultureInfo.InvariantCulture) + " میلیارد";
-                    }
-                }
-                return (candidate * 1000m).ToString("0", CultureInfo.InvariantCulture);
+                // Preserve the existing SQL archive contract (millions or explicit billion).
+                return !explicitUnits.Contains(candidate) && candidate >= 1m && candidate < 100m && candidate * 1000m == decimal.Truncate(candidate * 1000m)
+                    ? (candidate * 1000m).ToString("0", CultureInfo.InvariantCulture)
+                    : candidate.ToString("0.#########", CultureInfo.InvariantCulture) + " میلیارد";
             }
 
             private static string CleanLine(string value)
