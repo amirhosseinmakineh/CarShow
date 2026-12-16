@@ -2,6 +2,9 @@ namespace CarShow.BackgroundServices;
 
 public sealed record ArchiveComparisonResult
 {
+    internal decimal ExactSum { get; init; }
+    internal decimal ExactMin { get; init; }
+    internal decimal ExactMax { get; init; }
     public long? CompanyId { get; init; }
     public string? CompanyName { get; init; }
     public string? CatalogModelName { get; init; }
