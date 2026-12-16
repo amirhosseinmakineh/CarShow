@@ -116,7 +116,7 @@ public sealed partial class TelegramScanService
             .ToDictionary(g => g.Key, g => g.Select(x => DisplayKey(x.TrimName))
                 .Where(x => x.Length > 0).Distinct().ToArray());
         var noise = LearnDisplayNoise(results, displayCatalog);
-        var displays = approved.ToDictionary(x => x, x => ResolveDisplay(x, displayCatalog, noise));
+        var displays = approved.ToDictionary(x => x, x => NormalizeReferenceDisplay(x.Model, x.Trim, ResolveDisplay(x, displayCatalog, noise)));
         var skipped = refreshCars && approved.Count == 0;
         var refresh = refreshCars && !skipped
             ? await SaveReferenceCarsAsync(approved, displays, ct)
@@ -161,6 +161,7 @@ public sealed partial class TelegramScanService
                 TipName = displays[x].Trim,
                 Year = x.Year.ToString(CultureInfo.InvariantCulture),
                 AdvertisementCount = x.ValidCount,
+                CanonicalIdentity = CanonicalReferenceIdentity(x.Model, x.Trim, x.Year),
                 x.ReferencePriceBillion
             }).ToList(),
             RejectedReferences = rejected.Select(x => new
@@ -385,6 +386,7 @@ public sealed partial class TelegramScanService
             IdentityModel = row.Model,
             TipName = display.Trim,
             IdentityTrim = row.Trim,
+            CanonicalIdentity = CanonicalReferenceIdentity(row.Model, row.Trim, row.Year),
             Year = row.Year.ToString(CultureInfo.InvariantCulture),
             YearCalendar = "Gregorian",
             row.PersianYear,
@@ -481,6 +483,51 @@ public sealed partial class TelegramScanService
             && !key.StartsWith(x + " ", StringComparison.Ordinal) && key != x))
             return trim;
         return best;
+    }
+
+
+    private static string NormalizeReferenceText(string value)
+    {
+        var b = new StringBuilder();
+        foreach (var rune in value.EnumerateRunes())
+        {
+            var n = rune.Value;
+            if (n >= 0x660 && n <= 0x669) b.Append((char)('0' + n - 0x660));
+            else if (n >= 0x6f0 && n <= 0x6f9) b.Append((char)('0' + n - 0x6f0));
+            else if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.OtherSymbol or UnicodeCategory.Surrogate or UnicodeCategory.Format or UnicodeCategory.NonSpacingMark) b.Append(' ');
+            else b.Append(rune.ToString());
+        }
+        var text = DisplayKey(b.ToString());
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"(?<!\S)(?:برج(?:\s*\d{1,2})?|فردایی|رو+ز)(?!\S)", " ");
+        return System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
+    }
+
+    private static DisplayIdentity NormalizeReferenceDisplay(string model, string trim, DisplayIdentity fallback)
+    {
+        var full = NormalizeReferenceText(model + " " + trim);
+        var match = System.Text.RegularExpressions.Regex.Match(full, @"^(?:پژو\s*)?207(?=\s|$)\s*");
+        if (match.Success)
+        {
+            var rest = full[match.Length..];
+            rest = System.Text.RegularExpressions.Regex.Replace(rest, @"(?<!\S)هیدرو(?!\S)", "هیدرولیک");
+            rest = System.Text.RegularExpressions.Regex.Replace(rest, @"(?<!\S)پانا(?!\S)", "پانوراما");
+            rest = System.Text.RegularExpressions.Regex.Replace(rest, @"(?<!\S)دستی(?!\S)", "دنده");
+            rest = System.Text.RegularExpressions.Regex.Replace(rest, @"(?<!\S)اتومات(?!\S)", "اتوماتیک");
+            rest = System.Text.RegularExpressions.Regex.Replace(rest, @"^پانوراما (دنده|اتوماتیک)(?=\s|$)", "$1 پانوراما");
+            return new("پژو 207", rest);
+        }
+        var cleanModel = NormalizeReferenceText(fallback.Model);
+        var cleanTrim = NormalizeReferenceText(fallback.Trim);
+        if (NormalizeReferenceText(model) == "دنا")
+            cleanTrim = System.Text.RegularExpressions.Regex.Replace(cleanTrim, @"(?<!\S)6\s+دنده(?!\S)", "6 سرعته");
+        return new(cleanModel.Length == 0 ? fallback.Model : cleanModel, cleanTrim);
+    }
+
+    internal static string CanonicalReferenceIdentity(string model, string trim, int year)
+    {
+        // Use raw technical tokens, never catalog-derived shortening, for future comparisons.
+        var identity = NormalizeReferenceDisplay(model, trim, new(model, trim));
+        return JsonSerializer.Serialize(new[] { identity.Model, identity.Trim, year.ToString(CultureInfo.InvariantCulture) });
     }
 
     private static string LookupKey(string name) => name.Trim().Replace('ي', 'ی').Replace('ك', 'ک')
