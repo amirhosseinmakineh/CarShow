@@ -25,6 +25,17 @@ internal static class ArchiveComparisonChecks
         check(Identity("دنا", "۶ دنده فردایی") == Identity("دنا", "6 سرعته روووز"), "Phase 2: Dena aliases");
         check(Identity("دنا", "6 دنده", 2025) != Identity("دنا", "6 دنده", 2026), "Phase 2: year preserved");
         check(Identity("207", "اتومات تیتانیوم") != Identity("207", "اتومات"), "Phase 2: equipment preserved");
+        ArchiveComparisonResult Sample(string model, string trim, decimal price, int year = 2026, long company = 1, int count = 2) => new()
+        { Model = model, Trim = trim, Year = year, CompanyId = company, Status = "Approved", ValidCount = count,
+          ReferencePriceBillion = price, MinPriceBillion = price, MaxPriceBillion = price };
+        var a = Sample("207", "دنده پانا", 4m);
+        var b = Sample("پژو ۲۰۷", "دستی پانوراما", 4.04m, count: 3);
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b }).Rows.Single() == b, "Phase 3: strongest compatible reference");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { ReferencePriceBillion=4.06m, MinPriceBillion=4.06m, MaxPriceBillion=4.06m } }).Rows.Count == 2, "Phase 3: exact 1.5 percent stays separate");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { Year=2025 } }).Rows.Count == 2, "Phase 3: year preserved");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { CompanyId=2 } }).Rows.Count == 2, "Phase 3: company preserved");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { Trim="اتومات پانوراما" } }).Rows.Count == 2, "Phase 3: gearbox preserved");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { MaxPriceBillion=4.08m } }).Rows.Count == 2, "Phase 3: full sample spread protected");
         var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "ArchiveComparison.sql"));
         check(sql.Contains("FROM CatalogLookup L") && sql.Contains("F.CleanModel AS Model"),
             "Archive SQL includes catalog lookup and cleaned model");
