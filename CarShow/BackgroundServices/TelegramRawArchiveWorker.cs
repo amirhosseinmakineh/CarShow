@@ -442,7 +442,7 @@ public sealed class TelegramRawMessagesController : ControllerBase
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 15;
             command.CommandText = """
-                SELECT TOP (@take) TelegramMessageId, ChannelUsername, ChannelName, [Text], MessageUrl, PublishedAt, CollectedAt, Metadata, Id
+                SELECT TOP (@take) TelegramMessageId, ChannelUsername, ChannelName, [Text], MessageUrl, PublishedAt, CollectedAt, Metadata, Id, ChannelId, SenderName
                 FROM dbo.TelegramRawArchiveSnapshots WHERE Id > @after AND Id <= @snapshot ORDER BY Id;
                 """;
             pageSize = Math.Clamp(pageSize, 1, 100);
@@ -479,6 +479,7 @@ public sealed class TelegramRawMessagesController : ControllerBase
                 var accepted = metadata?["Version"] is System.Text.Json.Nodes.JsonValue version
                     && version.TryGetValue<int>(out var value) && value == 2;
                 System.Text.Json.JsonSerializer.Serialize(writer, new {
+                    id = reader.GetInt64(8), channelId = reader.IsDBNull(9) ? null : Convert.ToString(reader.GetValue(9), CultureInfo.InvariantCulture), senderName = reader.IsDBNull(10) ? null : reader.GetString(10),
                     telegramMessageId = reader.GetInt64(0), channelUsername = reader.GetString(1),
                     channelName = reader.IsDBNull(2) ? null : reader.GetString(2),
                     text = reader.GetString(3), messageUrl = reader.GetString(4),
@@ -495,8 +496,7 @@ public sealed class TelegramRawMessagesController : ControllerBase
             writer.WriteNumber("totalCount", count);
             writer.WriteEndObject();
             writer.Flush();
-            return File(buffer.ToArray(), "application/json; charset=utf-8",
-                $"telegram-archive-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
+            return Content(System.Text.Encoding.UTF8.GetString(buffer.ToArray()), "application/json; charset=utf-8");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
