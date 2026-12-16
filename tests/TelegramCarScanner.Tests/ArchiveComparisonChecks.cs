@@ -141,6 +141,9 @@ internal static class ArchiveComparisonChecks
         await AddAd("دنا", "اتوماتیک", "405", "3950", messageId: 500, seconds: 1);
         await AddAd("دنا", "اتوماتیک", "۰۴", "4100000");
         await AddAd("دنا", "اتوماتیک", "2025", "۴۱۵۰ میلیون");
+        await AddAd("دنا", "اتوماتیک", "1405", "3940", "دنا ۱۲ هزار کیلومتر کارکرد");
+        await AddAd("دنا", "اتوماتیک", "1405", "2000", "دنا ۵ هزار کیلومتر کارکرد");
+        await AddAd("Used only", "Trim", "1405", "3000", "کارکرد 12000 کیلومتر");
         await AddAd("ایران خودرو دنا", "دنده", "2026", "2500");
         await AddAd("ایران خودرو دنا", "دنده", "1405", "2530");
         await AddAd("دنا", "   ", "1405", "2500");
@@ -251,7 +254,7 @@ internal static class ArchiveComparisonChecks
                   deduplicated.GetProperty("TotalCount").GetInt32() == 2 &&
                   deduplicated.GetProperty("ReferencePriceBillion").GetDecimal() == 3.925m &&
                   deduplicated.GetProperty("ReferencePriceToman").GetInt64() == 3_925_000_000L,
-                "The newest tied snapshot wins and duplicate ads across messages count once");
+                "The newest tied snapshot wins and duplicate ads across messages count once; Phase 4.1 excludes explicit used mileage even within 1.5 percent");
         }
         check((await ReadCarsAsync(options, ct)).SequenceEqual(before), "Diagnostics leaves cars intact");
 
