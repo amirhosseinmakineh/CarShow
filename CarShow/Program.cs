@@ -32,6 +32,7 @@ var disableApiAuthentication = builder.Environment.IsDevelopment()
     && builder.Configuration.GetValue<bool>("Testing:DisableApiAuthentication");
 builder.Logging.AddJsonConsole(options => options.IncludeScopes = true);
 builder.Services.AddControllers();
+builder.Services.AddHostedService<VehicleImageOptimizationWorker>();
 builder.Services.AddScoped<UploadDiagnostics>();
 builder.Services.AddScoped<CarModelImageRepository>();
 builder.Services.AddSingleton<TelegramRawArchiveWorker>();
@@ -156,6 +157,30 @@ static void CacheVehicleImage(StaticFileResponseContext context)
         && context.Context.Response.StatusCode is 200 or 206 or 304)
         context.Context.Response.Headers["Cache-Control"] = "public, max-age=86400";
 }
+// Serve a smaller WebP derivative to capable clients without changing stored image URLs.
+app.Use(async (context, next) =>
+{
+    var request = context.Request;
+    if ((HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)) &&
+        request.Path.StartsWithSegments("/images/cars", out var remaining))
+    {
+        var name = remaining.Value?.TrimStart('/') ?? "";
+        if (name.Length > 0 && name == Path.GetFileName(name) && VehicleImageOptimizationWorker.Supported(name))
+        {
+            context.Response.Headers.Append("Vary", "Accept");
+            var directory = CarService.GetImageDirectory(app.Configuration);
+            var original = new FileInfo(Path.Combine(directory, name));
+            if (original.Exists && request.GetTypedHeaders().Accept?.Any(a =>
+                a.MediaType.Value == "image/webp" && (a.Quality ?? 1) > 0) == true)
+            {
+                var variant = VehicleImageOptimizationWorker.VariantName(original);
+                if (File.Exists(Path.Combine(directory, "optimized", variant)))
+                    request.Path = "/images/cars/optimized/" + variant;
+            }
+        }
+    }
+    await next();
+});
 app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = CacheVehicleImage });
 var vehicleImageDirectory = CarService.GetImageDirectory(app.Configuration);
 Directory.CreateDirectory(vehicleImageDirectory);
