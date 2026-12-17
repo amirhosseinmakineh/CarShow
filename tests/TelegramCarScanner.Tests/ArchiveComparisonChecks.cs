@@ -23,6 +23,10 @@ internal static class ArchiveComparisonChecks
         check(ParserService.ExtractArchiveFacts("تارا حواله").SaleStatus == "NonFullSale", "Archive facts: allocation");
         check(ParserService.ExtractArchiveFullPrice("تارا\n۳/۲۲۳") == "3223", "Archive price: Persian shorthand");
         check(ParserService.ExtractArchiveFullPrice("تارا\n۳/۲۲۳\n۳/۴۰۰") == null, "Archive price: ambiguous standalone values");
+        check(ParserService.ExtractArchiveFacts("سورن تیوفایو").Engine == "TU5", "Archive facts: Persian engine alias");
+        check(ParserService.ExtractArchiveFullPrice("تارا\nکارکرد ۵/۰۰۰\n۳/۲۲۳") == "3223", "Archive price: mileage excluded");
+        check(ParserService.ExtractArchiveFullPrice("تارا\n۳/۲۲۳\nقیمت ۴ میلیارد") == null, "Archive price: conflicting units");
+        check(ParserService.ExtractArchive("مزدا 3 مدل ۹۶\n۶/۳۰۰").Vehicles.Any(v => v.Year == "2017"), "Archive year: labelled short Persian year");
         string Identity(string model, string trim, int year = 2026) =>
             TelegramScanService.CanonicalReferenceIdentity(model, trim, year);
         check(Identity("207 هیدرو", "") == Identity("پژو ۲۰۷", "هیدرولیک روز🔥"), "Phase 2: Peugeot aliases and noise");
