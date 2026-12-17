@@ -42,6 +42,7 @@ namespace CarShow.BackgroundServices
                     if (years.Count == 1) year = years[0];
                 }
                 var facts = ExtractArchiveFacts(block);
+                if (facts.SaleStatus == "Wanted") continue;
                 var price = facts.SaleStatus == "Available" ? ExtractArchiveFullPrice(block) : null;
                 // Preserve incomplete candidates; comparison validates year and price.
                 var name = Regex.Split(header, @"(?:\s|^)(?:مدل|سال ساخت|سال تولید|تولید|قیمت|تحویل|پلاک|کارکرد|آمپر|امپر)(?:\s|$)")[0];
