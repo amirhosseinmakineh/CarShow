@@ -125,6 +125,10 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
     private volatile int _receivedMessages;
     private volatile int _savedMessages;
     private Dictionary<string, string> _channelErrors = new();
+    private object? _archiveAudit;
+    private static string DuplicateKey(string text) => Regex.Replace(
+        text.Normalize(System.Text.NormalizationForm.FormKC).Replace('ي', 'ی').Replace('ك', 'ک').Replace('\u200c', ' '),
+        @"\s+", " ").Trim();
     private readonly object _diagnosticsLock = new();
     public object Status
     {
@@ -135,7 +139,7 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                     lastFinishedAt = _lastFinishedAt, lastError = _lastError,
                     successfulChannels = _successfulChannels, failedChannels = _failedChannels,
                     receivedMessages = _receivedMessages, savedMessages = _savedMessages,
-                    channelErrors = _channelErrors.ToDictionary(x => x.Key, x => x.Value) };
+                    channelErrors = _channelErrors.ToDictionary(x => x.Key, x => x.Value), archiveAudit = _archiveAudit };
         }
     }
     public bool TryQueueManualRefresh()
@@ -215,11 +219,11 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 _failedChannels = 0;
                 _receivedMessages = 0;
                 _savedMessages = 0;
-                lock (_diagnosticsLock) _channelErrors = new();
+                lock (_diagnosticsLock) { _channelErrors = new(); _archiveAudit = null; }
                 try
                 {
                     await RefreshAsync(stoppingToken);
-                    _status = "Completed";
+                    _status = _failedChannels > 0 ? "CompletedWithWarnings" : "Completed";
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -260,7 +264,8 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
         if (!await _refreshLock.WaitAsync(0, ct)) return;
         try
         {
-            var cutoff = DateTimeOffset.UtcNow.AddHours(-24);
+            var windowEnd = DateTimeOffset.UtcNow;
+            var cutoff = windowEnd.AddHours(-24);
             var posts = new List<RawPost>();
             var successfulChannels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var channelErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -270,7 +275,7 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 await semaphore.WaitAsync(ct);
                 try
                 {
-                    var result = await FetchChannelAsync(username, cutoff, ct);
+                    var result = await FetchChannelAsync(username, cutoff, windowEnd, ct);
                     lock (posts) { posts.AddRange(result); successfulChannels.Add(username); }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -320,10 +325,21 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
             batch.Columns.Add("PublishedAt", typeof(DateTimeOffset));
             batch.Columns.Add("CollectedAt", typeof(DateTimeOffset));
             batch.Columns.Add("Metadata", typeof(string));
-            foreach (var post in posts.DistinctBy(p => (p.Username, p.MessageId)))
+            var uniquePosts = posts.DistinctBy(p => (p.Username, p.MessageId)).ToList();
+            var duplicateGroups = uniquePosts.Where(p => !string.IsNullOrWhiteSpace(p.Text))
+                .GroupBy(p => DuplicateKey(p.Text), StringComparer.Ordinal)
+                .Where(g => g.Select(p => p.Username).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+                .Select(g => new { count = g.Count(), messages = g.Select(p => p.Url).ToArray() }).ToArray();
+            var multiVehicleMessages = 0;
+            var extractedVehicles = 0;
+            var unparsedMessages = 0;
+            foreach (var post in uniquePosts)
             {
                 var payload = ParserService.ExtractArchive(post.Text);
                 var accepted = payload.Vehicles.Count > 0;
+                extractedVehicles += payload.Vehicles.Count;
+                if (payload.Vehicles.Count > 1) multiVehicleMessages++;
+                if (!accepted) unparsedMessages++;
                 batch.Rows.Add(post.MessageId, post.Username,
                     (object?)post.ChannelName ?? DBNull.Value,
                     (object?)post.SenderName ?? DBNull.Value,
@@ -358,17 +374,31 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 await swap.ExecuteNonQueryAsync(ct);
             }
             await transaction.CommitAsync(ct);
-            _savedMessages = batch.AsEnumerable().Count(row => ((string)row["Metadata"]).Contains("\"Version\":2"));
+            _savedMessages = batch.Rows.Count;
+            lock (_diagnosticsLock)
+                _archiveAudit = new {
+                    windowStart = cutoff, windowEnd, configuredChannels = Channels.Length,
+                    successfulChannels = successfulChannels.OrderBy(x => x).ToArray(),
+                    failedChannels = channelErrors.Keys.OrderBy(x => x).ToArray(),
+                    receivedMessages = posts.Count, storedMessages = batch.Rows.Count,
+                    duplicateMessageIds = posts.Count - uniquePosts.Count,
+                    crossChannelDuplicateGroups = duplicateGroups.Length,
+                    crossChannelDuplicateMessages = duplicateGroups.Sum(g => g.count),
+                    duplicateExamples = duplicateGroups.Take(20).ToArray(),
+                    multiVehicleMessages, extractedVehicles, unparsedMessages,
+                    parsedMessages = batch.Rows.Count - unparsedMessages,
+                    originalTextLocation = "Metadata.OriginalText"
+                };
             _logger.LogInformation("Telegram raw snapshot refreshed: {Count} messages from {Channels} channels.", posts.Count, successfulChannels.Count);
         }
         finally { _refreshLock.Release(); }
     }
 
-    private static async Task<List<RawPost>> FetchChannelAsync(string username, DateTimeOffset cutoff, CancellationToken ct)
+    private static async Task<List<RawPost>> FetchChannelAsync(string username, DateTimeOffset cutoff, DateTimeOffset windowEnd, CancellationToken ct)
     {
         var result = new Dictionary<long, RawPost>();
         long? before = null;
-        for (var page = 0; page < 20; page++)
+        for (var page = 0; page < 100; page++)
         {
             var url = "https://t.me/s/" + username + (before.HasValue ? "?before=" + before.Value : "");
             using var response = await Client.GetAsync(url, ct);
@@ -377,7 +407,7 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
             var document = new HtmlDocument();
             document.LoadHtml(html);
             var nodes = document.DocumentNode.SelectNodes("//*[@data-post]");
-            if (nodes == null || nodes.Count == 0) throw new InvalidOperationException("No public Telegram posts found.");
+            if (nodes == null || nodes.Count == 0) throw new InvalidOperationException("No public Telegram posts found; coverage cannot be verified.");
             long? oldest = null;
             var foundOld = false;
             foreach (var node in nodes)
@@ -390,9 +420,10 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 oldest = Math.Min(oldest ?? id, id);
                 var dateString = node.SelectSingleNode(".//time[@datetime]")?.GetAttributeValue("datetime", "");
                 if (!DateTimeOffset.TryParse(dateString, CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal, out var published)) continue;
+                    DateTimeStyles.AssumeUniversal, out var published))
+                    throw new InvalidOperationException($"Missing or invalid timestamp for post {id}; channel snapshot preserved.");
                 if (published < cutoff) { foundOld = true; continue; }
-                if (published > DateTimeOffset.UtcNow.AddMinutes(5)) continue;
+                if (published > windowEnd) continue;
                 var textNode = node.SelectSingleNode(".//*[contains(concat(' ',normalize-space(@class),' '),' tgme_widget_message_text ')]");
                 // Clone before replacing BR elements to avoid mutating other nodes.
                 var clone = textNode?.CloneNode(true);
@@ -403,11 +434,13 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 var title = node.SelectSingleNode(".//*[contains(concat(' ',normalize-space(@class),' '),' tgme_widget_message_author ')]")?.InnerText.Trim();
                 result[id] = new RawPost(id, username, HtmlEntity.DeEntitize(title ?? username), null, text, published);
             }
-            if (foundOld || !oldest.HasValue || (before.HasValue && oldest.Value >= before.Value)) break;
+            if (foundOld) return result.Values.ToList();
+            if (!oldest.HasValue || (before.HasValue && oldest.Value >= before.Value))
+                throw new InvalidOperationException("Pagination stalled before reaching the 24-hour boundary; channel snapshot preserved.");
             before = oldest;
             await Task.Delay(300, ct);
         }
-        return result.Values.ToList();
+        throw new InvalidOperationException("Pagination limit reached before the 24-hour boundary; channel snapshot preserved.");
     }
 }
 
