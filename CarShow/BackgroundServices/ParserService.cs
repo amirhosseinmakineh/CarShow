@@ -32,7 +32,7 @@ namespace CarShow.BackgroundServices
                 var start = starts[index];
                 var end = index + 1 < starts.Count ? starts[index + 1] : lines.Count;
                 var block = string.Join("\n", lines.Skip(start).Take(end - start));
-                if (Regex.IsMatch(block, @"خریدار|خریداری|خواهان|معاوضه|پیش\s*پرداخت|اقساط")) continue;
+                
                 var header = lines[start];
                 var year = FindArchiveYear(header, true);
                 if (year == null)
@@ -71,7 +71,10 @@ namespace CarShow.BackgroundServices
             foreach (Match m in Regex.Matches(text, @"(?:کارکرد|آمپر|امپر)\s*[:：]?\s*(?<n>\d{1,6}(?:[/,٬]\d{3})?)\s*(?<k>هزار)?|(?<!\d)(?<n>\d{1,6}(?:[/,٬]\d{3})?)\s*(?<k>هزار)?\s*(?:تا\s*کار(?:کرد)?|کیلومتر|km)(?!\p{L})"))
             {
                 if (int.TryParse(Regex.Replace(m.Groups["n"].Value, @"[/,٬]", ""), out var n))
-                    mileages.Add(n * (m.Groups["k"].Success ? 1000 : 1));
+                    {
+                    var distance = (long)n * (m.Groups["k"].Success ? 1000 : 1);
+                    if (distance <= int.MaxValue) mileages.Add((int)distance);
+                }
             }
             int? mileage = mileages.Count == 1 ? mileages.Single() : null;
             var used = mileages.Any(n => n > 0) || Regex.IsMatch(text, @"کارکرده|دست\s*دوم");
@@ -104,11 +107,13 @@ namespace CarShow.BackgroundServices
         internal static (string Model, string Trim) SplitArchiveIdentity(string? name, string? explicitTrim)
         {
             var model = CatalogNormalize(name);
+            model = Regex.Replace(model, @"^(207|اریسان|ریرا)\s+\1(?=\s|$)", "$1");
+            model = Regex.Replace(model, @"^207(?=\p{L})", "207 ");
             model = Regex.Replace(model, @"\s+(?:سفید|مشکی|خاکستری|طوسی|قرمز|آبی|خشک|وارداتی|آماده تحویل|فعال|موجود)(?:\s|$).*$", "").Trim();
             var trim = CatalogNormalize(explicitTrim);
             if (trim.Length == 0)
             {
-                var match = Regex.Match(model, @"(?<!\S)(?:اتوماتیک|اتومات|دنده ای|دنده|[56] سرعته|پانوراما|پانا|سقف|تیپ|توربو|اپشنال|پلاس|v[1-4]|gl|g|cvt|mt|at|ef7|tu5p?|xu7p?|دوال|دوگانه)(?!\S)");
+                var match = Regex.Match(model, @"(?<!\S)(?:اتوماتیک|اتومات|دنده ای|دنده|[56] سرعته|پانوراما|پانا|سقف|تیپ|توربو|اپشنال|پلاس|v[1-4]|gl|g|cvt|mt|at|ef7p?|tu[35]p?|xu7p?|دوال|دوگانه)(?!\S)");
                 if (match.Success && match.Index > 0)
                 {
                     trim = model[match.Index..];
