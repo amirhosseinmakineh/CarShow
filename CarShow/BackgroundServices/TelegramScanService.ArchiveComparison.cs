@@ -119,7 +119,7 @@ public sealed partial class TelegramScanService
             .ToDictionary(g => g.Key, g => g.Select(x => DisplayKey(x.TrimName))
                 .Where(x => x.Length > 0).Distinct().ToArray());
         var noise = LearnDisplayNoise(results, displayCatalog);
-        var displays = approved.ToDictionary(x => x, x => NormalizeReferenceDisplay(x.Model, x.Trim, ResolveDisplay(x, displayCatalog, noise)));
+        var displays = approved.ToDictionary(x => x, x => CleanPublicDisplay(NormalizeReferenceDisplay(x.Model, x.Trim, ResolveDisplay(x, displayCatalog, noise))));
         var skipped = refreshCars && approved.Count == 0;
         var refresh = refreshCars && !skipped
             ? await SaveReferenceCarsAsync(approved, displays, ct)
@@ -571,6 +571,18 @@ public sealed partial class TelegramScanService
             cleanTrim = System.Text.RegularExpressions.Regex.Replace(cleanTrim, @"(?<!\S)6\s+دنده(?!\S)", "6 سرعته");
         return new(cleanModel.Length == 0 ? fallback.Model : cleanModel, cleanTrim);
     }
+
+    internal static string CleanPublicLabel(string value)
+    {
+        var text = DisplayKey(value);
+        text = System.Text.RegularExpressions.Regex.Replace(text,
+            @"(?<!\S)(?:تکمیل\s+وجه(?:\s+شده)?|قابل(?:\s+تحویل)?|افشار|کفی|عصر\s+گل\s*ها|برج(?:\s*\d{1,2})?|فردایی)(?!\S)", " ");
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"(?<=\d)\s*سرعته", " سرعته");
+        return System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
+    }
+
+    private static DisplayIdentity CleanPublicDisplay(DisplayIdentity value)
+        => new(CleanPublicLabel(value.Model), CleanPublicLabel(value.Trim));
 
     internal static string CanonicalReferenceIdentity(string model, string trim, int year)
     {
