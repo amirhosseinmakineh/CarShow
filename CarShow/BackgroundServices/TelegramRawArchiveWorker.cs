@@ -125,6 +125,10 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
     private volatile int _receivedMessages;
     private volatile int _savedMessages;
     private Dictionary<string, string> _channelErrors = new();
+    private object? _archiveAudit;
+    private static string DuplicateKey(string text) => Regex.Replace(
+        text.Normalize(System.Text.NormalizationForm.FormKC).Replace('ي', 'ی').Replace('ك', 'ک').Replace('\u200c', ' '),
+        @"\s+", " ").Trim();
     private readonly object _diagnosticsLock = new();
     public object Status
     {
@@ -135,7 +139,7 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                     lastFinishedAt = _lastFinishedAt, lastError = _lastError,
                     successfulChannels = _successfulChannels, failedChannels = _failedChannels,
                     receivedMessages = _receivedMessages, savedMessages = _savedMessages,
-                    channelErrors = _channelErrors.ToDictionary(x => x.Key, x => x.Value) };
+                    channelErrors = _channelErrors.ToDictionary(x => x.Key, x => x.Value), archiveAudit = _archiveAudit };
         }
     }
     public bool TryQueueManualRefresh()
@@ -215,11 +219,11 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 _failedChannels = 0;
                 _receivedMessages = 0;
                 _savedMessages = 0;
-                lock (_diagnosticsLock) _channelErrors = new();
+                lock (_diagnosticsLock) { _channelErrors = new(); _archiveAudit = null; }
                 try
                 {
                     await RefreshAsync(stoppingToken);
-                    _status = "Completed";
+                    _status = _failedChannels > 0 ? "CompletedWithWarnings" : "Completed";
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -321,10 +325,21 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
             batch.Columns.Add("PublishedAt", typeof(DateTimeOffset));
             batch.Columns.Add("CollectedAt", typeof(DateTimeOffset));
             batch.Columns.Add("Metadata", typeof(string));
-            foreach (var post in posts.DistinctBy(p => (p.Username, p.MessageId)))
+            var uniquePosts = posts.DistinctBy(p => (p.Username, p.MessageId)).ToList();
+            var duplicateGroups = uniquePosts.Where(p => !string.IsNullOrWhiteSpace(p.Text))
+                .GroupBy(p => DuplicateKey(p.Text), StringComparer.Ordinal)
+                .Where(g => g.Select(p => p.Username).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+                .Select(g => new { count = g.Count(), messages = g.Select(p => p.Url).ToArray() }).ToArray();
+            var multiVehicleMessages = 0;
+            var extractedVehicles = 0;
+            var unparsedMessages = 0;
+            foreach (var post in uniquePosts)
             {
                 var payload = ParserService.ExtractArchive(post.Text);
                 var accepted = payload.Vehicles.Count > 0;
+                extractedVehicles += payload.Vehicles.Count;
+                if (payload.Vehicles.Count > 1) multiVehicleMessages++;
+                if (!accepted) unparsedMessages++;
                 batch.Rows.Add(post.MessageId, post.Username,
                     (object?)post.ChannelName ?? DBNull.Value,
                     (object?)post.SenderName ?? DBNull.Value,
@@ -359,7 +374,21 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 await swap.ExecuteNonQueryAsync(ct);
             }
             await transaction.CommitAsync(ct);
-            _savedMessages = batch.AsEnumerable().Count(row => ((string)row["Metadata"]).Contains("\"Version\":2"));
+            _savedMessages = batch.Rows.Count;
+            lock (_diagnosticsLock)
+                _archiveAudit = new {
+                    windowStart = cutoff, windowEnd, configuredChannels = Channels.Length,
+                    successfulChannels = successfulChannels.OrderBy(x => x).ToArray(),
+                    failedChannels = channelErrors.Keys.OrderBy(x => x).ToArray(),
+                    receivedMessages = posts.Count, storedMessages = batch.Rows.Count,
+                    duplicateMessageIds = posts.Count - uniquePosts.Count,
+                    crossChannelDuplicateGroups = duplicateGroups.Length,
+                    crossChannelDuplicateMessages = duplicateGroups.Sum(g => g.count),
+                    duplicateExamples = duplicateGroups.Take(20).ToArray(),
+                    multiVehicleMessages, extractedVehicles, unparsedMessages,
+                    parsedMessages = batch.Rows.Count - unparsedMessages,
+                    originalTextLocation = "Metadata.OriginalText"
+                };
             _logger.LogInformation("Telegram raw snapshot refreshed: {Count} messages from {Channels} channels.", posts.Count, successfulChannels.Count);
         }
         finally { _refreshLock.Release(); }
