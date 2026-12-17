@@ -15,6 +15,14 @@ internal static class ArchiveComparisonChecks
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        var usedFacts = ParserService.ExtractArchiveFacts("207 اتومات TU5\n۳۷ تا کار");
+        check(usedFacts.Transmission == "Automatic" && usedFacts.Engine == "TU5" && usedFacts.Condition == "Used" && usedFacts.Mileage == 37, "Archive facts: explicit gearbox engine and mileage");
+        check(ParserService.ExtractArchiveFacts("دیگنیتی\nکارکرد ۵/۰۰۰").Mileage == 5000, "Archive facts: grouped mileage");
+        check(ParserService.ExtractArchiveFacts("207 پانا").Transmission == "Unknown", "Archive facts: no inferred gearbox");
+        check(ParserService.ExtractArchiveFacts("تارا\nتمام❌برکت").SaleStatus == "Sold", "Archive facts: sold");
+        check(ParserService.ExtractArchiveFacts("تارا حواله").SaleStatus == "NonFullSale", "Archive facts: allocation");
+        check(ParserService.ExtractArchiveFullPrice("تارا\n۳/۲۲۳") == "3223", "Archive price: Persian shorthand");
+        check(ParserService.ExtractArchiveFullPrice("تارا\n۳/۲۲۳\n۳/۴۰۰") == null, "Archive price: ambiguous standalone values");
         string Identity(string model, string trim, int year = 2026) =>
             TelegramScanService.CanonicalReferenceIdentity(model, trim, year);
         check(Identity("207 هیدرو", "") == Identity("پژو ۲۰۷", "هیدرولیک روز🔥"), "Phase 2: Peugeot aliases and noise");
