@@ -15,24 +15,24 @@ namespace CarShow.BackgroundServices
 {
     internal static class ParserService
     {
-        internal sealed record ArchivedVehicle(long? CarId, string Model, string? Trim, string? Year, string? Price, bool IsSale, string Evidence, string? DisplayName = null);
+        internal sealed record ArchivedVehicle(long? CarId, string Model, string? Trim, string? Year, string? Price, bool IsSale, string Evidence, string? DisplayName = null, string Transmission = "Unknown", string? Engine = null, string Condition = "Unknown", int? Mileage = null, string SaleStatus = "Unknown", string? BlockEvidence = null);
         internal sealed record ArchivePayload(int Version, string OriginalText, List<ArchivedVehicle> Vehicles);
 
         // Extraction uses only message evidence; catalog ownership is resolved by the scan.
-        internal static ArchivePayload ExtractArchive(string message)
+        internal static ArchivePayload ExtractArchive(string message, IReadOnlyCollection<string>? catalogModels = null)
         {
             var vehicles = new List<ArchivedVehicle>();
             var lines = NormalizeText(message).Replace("\r", "").Split('\n')
                 .Select(CleanLine).Where(x => x.Length > 0).ToList();
             var starts = Enumerable.Range(0, lines.Count).Where(index => IsArchiveHeader(lines[index]) &&
-                (FindArchiveYear(lines[index], true) != null ||
+                ((catalogModels != null && IsCatalogVehicleHeader(lines[index], catalogModels)) || FindArchiveYear(lines[index], true) != null ||
                  (index + 1 < lines.Count && FindArchiveYear(lines[index + 1], false) != null))).ToList();
             for (var index = 0; index < starts.Count; index++)
             {
                 var start = starts[index];
                 var end = index + 1 < starts.Count ? starts[index + 1] : lines.Count;
                 var block = string.Join("\n", lines.Skip(start).Take(end - start));
-                if (Regex.IsMatch(block, @"خریدار|خریداری|خواهان|معاوضه|پیش\s*پرداخت|اقساط")) continue;
+                
                 var header = lines[start];
                 var year = FindArchiveYear(header, true);
                 if (year == null)
@@ -41,7 +41,9 @@ namespace CarShow.BackgroundServices
                         .Select(line => FindArchiveYear(line, false)).Where(x => x != null).Distinct().ToList();
                     if (years.Count == 1) year = years[0];
                 }
-                var price = ExtractPrice(block);
+                var facts = ExtractArchiveFacts(block);
+                if (facts.SaleStatus == "Wanted") continue;
+                var price = facts.SaleStatus == "Available" ? ExtractArchiveFullPrice(block) : null;
                 // Preserve incomplete candidates; comparison validates year and price.
                 var name = Regex.Split(header, @"(?:\s|^)(?:مدل|سال ساخت|سال تولید|تولید|قیمت|تحویل|پلاک|کارکرد|آمپر|امپر)(?:\s|$)")[0];
                 name = Regex.Replace(name, @"(?<![\p{L}\d])(?:13\d{2}|14\d{2}|20\d{2}|39\d|40\d)(?!\d)(?:\s*(?:برج|ب)\s*\d{1,2}|/\d{1,2})?", m =>
@@ -50,19 +52,69 @@ namespace CarShow.BackgroundServices
                 name = Regex.Replace(name, @"^(?:فروش|موجودی)\s+|\s+(?:روز|موجود|برج|فردا|صفر)\s*$", "").Trim();
                 if (!Regex.IsMatch(name, @"\p{L}") || name.Length < 2) continue;
                 var identity = SplitArchiveIdentity(name, null);
-                vehicles.Add(new ArchivedVehicle(null, identity.Model, identity.Trim, year, price, true, name, name));
+                if (catalogModels != null)
+                {
+                    var normalized = CatalogNormalize(name);
+                    var matched = ResolveCatalogModel(normalized, catalogModels);
+                    if (matched != null && normalized.StartsWith(matched + " ", StringComparison.Ordinal))
+                        identity = (matched, normalized[(matched.Length + 1)..]);
+                    else if (matched == normalized) identity = (matched, "");
+                }
+                vehicles.Add(new ArchivedVehicle(null, identity.Model, identity.Trim, year, price,
+                    facts.SaleStatus == "Available", name, name, facts.Transmission, facts.Engine,
+                    facts.Condition, facts.Mileage, facts.SaleStatus, block));
             }
             return new ArchivePayload(2, message, vehicles);
+        }
+
+        internal static (string Transmission, string? Engine, string Condition, int? Mileage, string SaleStatus) ExtractArchiveFacts(string block)
+        {
+            var text = NormalizeText(block).Replace('ي', 'ی').Replace('ك', 'ک').Replace('\u200c', ' ').ToLowerInvariant();
+            text = new string(text.Select(c => c >= '۰' && c <= '۹' ? (char)('0' + c - '۰') :
+                c >= '٠' && c <= '٩' ? (char)('0' + c - '٠') : c).ToArray());
+            var automatic = Regex.IsMatch(text, @"(?<!\p{L})(?:اتومات(?:یک)?|cvt|dct|at)(?!\p{L})");
+            var manual = Regex.IsMatch(text, @"(?<!\p{L})(?:دنده\s*ای|دنده\s*دستی|دنده|دستی|mt|[56]\s*سرعته)(?!\p{L})");
+            var engines = Regex.Matches(text, @"(?<![\p{L}\d])(?:tu\s*[35]p?|ef\s*7p?|xu\s*7p?|تیو\s*فایو|تیو\s*تری)(?![\p{L}\d])")
+                .Select(m => Regex.Replace(m.Value, @"\s+", "").Replace("تیوفایو", "TU5").Replace("تیوتری", "TU3").ToUpperInvariant()).Distinct().ToArray();
+            var mileages = new HashSet<int>();
+            foreach (Match m in Regex.Matches(text, @"(?:کارکرد|آمپر|امپر)\s*[:：]?\s*(?<n>\d{1,6}(?:[/,٬]\d{3})?)\s*(?<k>هزار)?|(?<!\d)(?<n>\d{1,6}(?:[/,٬]\d{3})?)\s*(?<k>هزار)?\s*(?:تا\s*کار(?:کرد)?|کیلومتر|km)(?!\p{L})"))
+            {
+                if (int.TryParse(Regex.Replace(m.Groups["n"].Value, @"[/,٬]", ""), out var n))
+                    {
+                    var distance = (long)n * (m.Groups["k"].Success ? 1000 : 1);
+                    if (distance <= int.MaxValue) mileages.Add((int)distance);
+                }
+            }
+            int? mileage = mileages.Count == 1 ? mileages.Single() : null;
+            var used = mileages.Any(n => n > 0) || Regex.IsMatch(text, @"کارکرده|دست\s*دوم");
+            var zero = Regex.IsMatch(text, @"(?<!\p{L})(?:صفر(?:\s*کیلومتر)?|خشک)(?!\p{L})") || mileage == 0;
+            var status = Regex.IsMatch(text, @"فروخته\s*شد|تمام\s*[❌✖]|تمام\s*برکت|اتمام\s*موجودی") ? "Sold" :
+                Regex.IsMatch(text, @"حواله|پیش\s*فروش|پیش\s*پرداخت|اقساط|بیعانه") ? "NonFullSale" :
+                Regex.IsMatch(text, @"خریدار|خواهان|معاوضه") ? "Wanted" : "Available";
+            return (automatic == manual ? "Unknown" : automatic ? "Automatic" : "Manual",
+                engines.Length == 1 ? engines[0] : null, used ? "Used" : zero ? "Zero" : "Unknown", mileage, status);
+        }
+
+        internal static string? ExtractArchiveFullPrice(string block)
+        {
+            // Use one candidate set for all supported formats, including explicit units.
+            // Exclude non-price lines before the existing unit-aware parser.
+            var lines = NormalizeText(block).Split('\n').Where(line =>
+                !Regex.IsMatch(line, @"کارکرد|آمپر|امپر|کیلومتر|تا\s*کار|بیعانه|اقساط|پیش\s*پرداخت|تخفیف|تماس|شماره|کد|تاریخ|برج|پلاک")
+                || Regex.IsMatch(line, @"(?:^|\s)قیمت\s*[:：]?\s*\d"));
+            return ExtractPrice(string.Join("\n", lines));
         }
 
         internal static (string Model, string Trim) SplitArchiveIdentity(string? name, string? explicitTrim)
         {
             var model = CatalogNormalize(name);
+            model = Regex.Replace(model, @"^(207|اریسان|ریرا)\s+\1(?=\s|$)", "$1");
+            model = Regex.Replace(model, @"^207(?=\p{L})", "207 ");
             model = Regex.Replace(model, @"\s+(?:سفید|مشکی|خاکستری|طوسی|قرمز|آبی|خشک|وارداتی|آماده تحویل|فعال|موجود)(?:\s|$).*$", "").Trim();
             var trim = CatalogNormalize(explicitTrim);
             if (trim.Length == 0)
             {
-                var match = Regex.Match(model, @"(?<!\S)(?:اتوماتیک|اتومات|دنده ای|دنده|[56] سرعته|پانوراما|پانا|سقف|تیپ|توربو|اپشنال|پلاس|v[1-4]|gl|g|cvt|mt|at|ef7|tu5p?|xu7p?|دوال|دوگانه)(?!\S)");
+                var match = Regex.Match(model, @"(?<!\S)(?:اتوماتیک|اتومات|دنده ای|دنده|[56] سرعته|پانوراما|پانا|سقف|تیپ|توربو|اپشنال|پلاس|v[1-4]|gl|g|cvt|mt|at|ef7p?|tu[35]p?|xu7p?|دوال|دوگانه)(?!\S)");
                 if (match.Success && match.Index > 0)
                 {
                     trim = model[match.Index..];
@@ -86,7 +138,7 @@ namespace CarShow.BackgroundServices
         {
             var text = Regex.Split(line, @"تحویل|پلاک|کارکرد|آمپر|امپر|قیمت|مبلغ|بیعانه|اقساط")[0];
             var years = new HashSet<string>();
-            foreach (Match match in Regex.Matches(text, @"(?<![\p{L}\d/.,-])(?:13\d{2}|14\d{2}|20\d{2}|39\d|40\d|0\d)(?!\d)(?=$|\s|[/.,]|روز|برج|ب\d)"))
+            foreach (Match match in Regex.Matches(text, @"(?<![\p{L}\d/.,-])(?:13\d{2}|14\d{2}|20\d{2}|39\d|40\d|[89]\d|0\d)(?!\d)(?=$|\s|[/.,]|روز|برج|ب\d)"))
             {
                 var before = text[..match.Index].Trim();
                 var after = text[(match.Index + match.Length)..].Trim();
@@ -96,6 +148,8 @@ namespace CarShow.BackgroundServices
                 if (header && !labelled && Regex.IsMatch(before, @"^(?:فروش\s+)?\p{L}+$") && match.Value.Length <= 3 && after.Length == 0) continue;
                 if (match.Value.Length == 2 && !labelled) continue;
                 var raw = match.Value.StartsWith("39") ? "1" + match.Value : match.Value;
+                if (raw.Length == 2 && labelled && int.TryParse(raw, out var shortYear))
+                    raw = (shortYear >= 80 ? 1300 + shortYear : 1400 + shortYear).ToString(CultureInfo.InvariantCulture);
                 var year = NormalizeManufacturingYear(raw);
                 if (year != null && int.TryParse(year, out var y) && y >= 1980 && y <= DateTime.UtcNow.Year + 1) years.Add(year);
             }

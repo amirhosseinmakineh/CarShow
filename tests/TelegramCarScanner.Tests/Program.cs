@@ -64,7 +64,7 @@ foreach (var (raw, expected) in new (string, string?)[] {
 var extractArchive = parser.GetMethod("ExtractArchive", BindingFlags.NonPublic | BindingFlags.Static)!;
 System.Text.Json.JsonElement ExtractArchive(string message)
 {
-    var payload = extractArchive.Invoke(null, new object[] { message });
+    var payload = extractArchive.Invoke(null, new object?[] { message, null });
     return System.Text.Json.JsonSerializer.SerializeToElement(payload);
 }
 Check(ExtractArchive("تسلیت و تشکر").GetProperty("Vehicles").GetArrayLength() == 0, "Unrelated archive message ignored");
