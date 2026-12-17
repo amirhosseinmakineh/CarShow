@@ -333,9 +333,14 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
             var multiVehicleMessages = 0;
             var extractedVehicles = 0;
             var unparsedMessages = 0;
+            using var catalogScope = _scopeFactory.CreateScope();
+            var catalogDb = catalogScope.ServiceProvider.GetRequiredService<CarShowContext>();
+            var catalogModels = await catalogDb.Catalog.AsNoTracking().Where(x => !x.IsDelete)
+                .Select(x => x.CarName).Distinct().ToListAsync(ct);
+            var activeModels = catalogModels.Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
             foreach (var post in uniquePosts)
             {
-                var payload = ParserService.ExtractArchive(post.Text);
+                var payload = ParserService.ExtractArchive(post.Text, activeModels);
                 var accepted = payload.Vehicles.Count > 0;
                 extractedVehicles += payload.Vehicles.Count;
                 if (payload.Vehicles.Count > 1) multiVehicleMessages++;
