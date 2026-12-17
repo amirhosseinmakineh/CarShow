@@ -260,7 +260,8 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
         if (!await _refreshLock.WaitAsync(0, ct)) return;
         try
         {
-            var cutoff = DateTimeOffset.UtcNow.AddHours(-24);
+            var windowEnd = DateTimeOffset.UtcNow;
+            var cutoff = windowEnd.AddHours(-24);
             var posts = new List<RawPost>();
             var successfulChannels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var channelErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -270,7 +271,7 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 await semaphore.WaitAsync(ct);
                 try
                 {
-                    var result = await FetchChannelAsync(username, cutoff, ct);
+                    var result = await FetchChannelAsync(username, cutoff, windowEnd, ct);
                     lock (posts) { posts.AddRange(result); successfulChannels.Add(username); }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -364,11 +365,11 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
         finally { _refreshLock.Release(); }
     }
 
-    private static async Task<List<RawPost>> FetchChannelAsync(string username, DateTimeOffset cutoff, CancellationToken ct)
+    private static async Task<List<RawPost>> FetchChannelAsync(string username, DateTimeOffset cutoff, DateTimeOffset windowEnd, CancellationToken ct)
     {
         var result = new Dictionary<long, RawPost>();
         long? before = null;
-        for (var page = 0; page < 20; page++)
+        for (var page = 0; page < 100; page++)
         {
             var url = "https://t.me/s/" + username + (before.HasValue ? "?before=" + before.Value : "");
             using var response = await Client.GetAsync(url, ct);
@@ -377,7 +378,7 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
             var document = new HtmlDocument();
             document.LoadHtml(html);
             var nodes = document.DocumentNode.SelectNodes("//*[@data-post]");
-            if (nodes == null || nodes.Count == 0) throw new InvalidOperationException("No public Telegram posts found.");
+            if (nodes == null || nodes.Count == 0) throw new InvalidOperationException("No public Telegram posts found; coverage cannot be verified.");
             long? oldest = null;
             var foundOld = false;
             foreach (var node in nodes)
@@ -390,9 +391,10 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 oldest = Math.Min(oldest ?? id, id);
                 var dateString = node.SelectSingleNode(".//time[@datetime]")?.GetAttributeValue("datetime", "");
                 if (!DateTimeOffset.TryParse(dateString, CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal, out var published)) continue;
+                    DateTimeStyles.AssumeUniversal, out var published))
+                    throw new InvalidOperationException($"Missing or invalid timestamp for post {id}; channel snapshot preserved.");
                 if (published < cutoff) { foundOld = true; continue; }
-                if (published > DateTimeOffset.UtcNow.AddMinutes(5)) continue;
+                if (published > windowEnd) continue;
                 var textNode = node.SelectSingleNode(".//*[contains(concat(' ',normalize-space(@class),' '),' tgme_widget_message_text ')]");
                 // Clone before replacing BR elements to avoid mutating other nodes.
                 var clone = textNode?.CloneNode(true);
@@ -403,11 +405,13 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 var title = node.SelectSingleNode(".//*[contains(concat(' ',normalize-space(@class),' '),' tgme_widget_message_author ')]")?.InnerText.Trim();
                 result[id] = new RawPost(id, username, HtmlEntity.DeEntitize(title ?? username), null, text, published);
             }
-            if (foundOld || !oldest.HasValue || (before.HasValue && oldest.Value >= before.Value)) break;
+            if (foundOld) return result.Values.ToList();
+            if (!oldest.HasValue || (before.HasValue && oldest.Value >= before.Value))
+                throw new InvalidOperationException("Pagination stalled before reaching the 24-hour boundary; channel snapshot preserved.");
             before = oldest;
             await Task.Delay(300, ct);
         }
-        return result.Values.ToList();
+        throw new InvalidOperationException("Pagination limit reached before the 24-hour boundary; channel snapshot preserved.");
     }
 }
 
