@@ -57,14 +57,21 @@ namespace CarShow.BackgroundServices
                     var normalized = CleanArchiveIdentity(name);
                     var matched = ResolveCatalogModel(normalized, catalogModels);
                     if (matched != null && normalized.StartsWith(matched + " ", StringComparison.Ordinal))
-                        identity = (matched, normalized[(matched.Length + 1)..]);
+                        identity = (matched, CleanArchiveIdentity(normalized[(matched.Length + 1)..]));
                     else if (matched == normalized) identity = (matched, "");
                 }
                 vehicles.Add(new ArchivedVehicle(null, identity.Model, identity.Trim, year, price,
-                    facts.SaleStatus == "Available", name, name, facts.Transmission, facts.Engine,
+                    facts.SaleStatus == "Available", name, name, ResolveArchiveTransmission(facts.Transmission, identity.Trim), facts.Engine,
                     facts.Condition, facts.Mileage, facts.SaleStatus, block));
             }
             return new ArchivePayload(2, message, vehicles);
+        }
+
+        internal static string ResolveArchiveTransmission(string evidence, string trim)
+        {
+            var inferred = ExtractArchiveFacts(trim).Transmission;
+            return evidence == "Unknown" ? "Unknown" :
+                inferred == "Unknown" || inferred == evidence ? evidence : "Unknown";
         }
 
         internal static string NormalizeArchiveEvidence(string? value)
@@ -77,6 +84,7 @@ namespace CarShow.BackgroundServices
         internal static string CleanArchiveIdentity(string? value)
         {
             var text = CatalogNormalize(NormalizeArchiveEvidence(value));
+            text = Regex.Replace(text, @"\s+(?:سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$).*$", "");
             text = Regex.Replace(text, @"(?<!\S)(?:روز|رووز|فردایی|فردا|برج(?:\s+\d{1,2})?|اپکویی|طهران|تهران|قابل(?:\s+تحویل)?|مدل)(?!\S)", " ");
             return Regex.Replace(text, @"\s+", " ").Trim();
         }
