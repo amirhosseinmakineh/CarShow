@@ -63,7 +63,7 @@ namespace CarShow.BackgroundServices
                     .Where(IsStandaloneArchiveTrimLine).Distinct().Take(3).ToArray();
                 if (technicalLines.Length > 0) name += " " + string.Join(" ", technicalLines);
                 name = Regex.Replace(name, @"^(?:فروش|موجودی)\s+|\s+(?:روز|موجود|برج|فردا|صفر)\s*$", "").Trim();
-                if (!Regex.IsMatch(name, @"\p{L}") || name.Length < 2) continue;
+                if ((!Regex.IsMatch(name, @"\p{L}") && !Regex.IsMatch(name, @"^(?:207|206|405|301)$")) || name.Length < 2) continue;
                 var identity = SplitArchiveIdentity(name, null);
                 if (catalogModels != null)
                 {
@@ -143,7 +143,7 @@ namespace CarShow.BackgroundServices
             text = Regex.Replace(text, @"(?<=\p{L})(?=v[1-4](?![\p{L}\d]))", " ");
             text = Regex.Replace(text, @"(?<=\d)(?=روز|برج)", " ");
             // Formatting such as "3/390 /000" is one full asking price.
-            text = Regex.Replace(text, @"(?<=\d)\s*/\s*(?=\d{3}(?!\d))", "/");
+            text = Regex.Replace(text, @"(?<=\d)[^\S\r\n]*/[^\S\r\n]*(?=\d{3}(?!\d))", "/");
             return Regex.Replace(text, @"(?<=\d)(?=سفید|مشکی|خاکستری|طوسی|قرمز|آبی)", " ");
         }
 
@@ -165,6 +165,8 @@ namespace CarShow.BackgroundServices
         private static bool IsStandaloneArchiveTrimLine(string line)
         {
             var clean = CleanArchiveIdentity(line);
+            if (Regex.IsMatch(clean, @"^(?:با|بدون|فاقد)\s+(?:مانیتور|سانروف|مولتی\s*مدیا|رینگ)(?:\s|$)"))
+                return Regex.IsMatch(clean, @"^(?:با|بدون|فاقد)\s+(?:مانیتور|سانروف|مولتی\s*مدیا|رینگ)$");
             const string token = @"(?:اتو|اتومات(?:یک)?|دنده(?:\s*ای)?|دستی|فلز|سقف|پانا(?:وراما)?|پانوراما|هیدرولیک|برقی|tu[35]p?|ef7p?|xu7p?|v[1-4]|توربو|پلاس|تیوفایو|تیوتری|تیوتیری)";
             return Regex.IsMatch(clean, "^(?:" + token + ")(?:\\s+" + token + ")*$", RegexOptions.IgnoreCase);
         }
@@ -179,7 +181,8 @@ namespace CarShow.BackgroundServices
             var engines = Regex.Matches(text, @"(?<![\p{L}\d])(?:tu\s*[35]p?|ef\s*7p?|xu\s*7p?|تیو\s*(?:فایو|5|تری|تیری|3))(?![\p{L}\d])")
                 .Select(m => Regex.Replace(m.Value, @"\s+", "").Replace("تیوفایو", "TU5").Replace("تیوتری", "TU3").Replace("تیوتیری", "TU3").Replace("تیو3", "TU3").Replace("تیو5", "TU5").ToUpperInvariant()).Distinct().ToArray();
             var mileages = new HashSet<int>();
-            foreach (Match m in Regex.Matches(text, @"(?:کارکرد|آمپر|امپر)\s*[:：]?\s*(?<n>\d{1,6}(?:[/,٬.]\d{3})?)\s*(?<k>هزار)?(?!\d)|(?<![\d/.,])(?<n>\d{1,6}(?:[/,٬.]\d{3})?)\s*(?<k>هزار)?\s*(?:تا\s*(?:کار(?:کرد)?|دونه|(?:پشت\s*)?[اآ]مپر)|پشت\s*[اآ]مپر|[اآ]مپر|کار(?:کرد)?|کیلو\s*متر|km)(?!\p{L})"))
+            foreach (var line in text.Split('\n'))
+            foreach (Match m in Regex.Matches(line, @"(?:کارکرد|آمپر|امپر)[^\S\r\n]*[:：]?[^\S\r\n]*(?<n>\d{1,6}(?:[/,٬.]\d{3})?)[^\S\r\n]*(?<k>هزار)?(?!\d)|(?<![\d/.,])(?<n>\d{1,6}(?:[/,٬.]\d{3})?)[^\S\r\n]*(?<k>هزار)?[^\S\r\n]*(?:تا[^\S\r\n]*(?:کار(?:کرد)?|دونه|(?:پشت[^\S\r\n]*)?[اآ]مپر)|پشت[^\S\r\n]*[اآ]مپر|[اآ]مپر|کار(?:کرد)?|کیلو[^\S\r\n]*متر|km)(?!\p{L})"))
             {
                 if (int.TryParse(Regex.Replace(m.Groups["n"].Value, @"[/,٬.]", ""), out var n))
                     {
