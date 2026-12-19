@@ -90,12 +90,10 @@ namespace CarShow.BackgroundServices
                     .Select(x => CleanArchiveIdentity(x.Trim)).Distinct().ToArray();
                 var exact = candidates.Where(x => ArchiveTechnicalKey(x) == ArchiveTechnicalKey(trim)).ToArray();
                 var compatible = exact.Length > 0 ? exact : candidates.Where(x =>
-                    trim.Length > 0 && TrimContains(ArchiveTrimKey(x), ArchiveTrimKey(trim))).ToArray();
+                    trim.Length > 0 && TrimContains(ArchiveTechnicalKey(x), ArchiveTechnicalKey(trim))).ToArray();
                 var transmissions = compatible.Select(x => ExtractArchiveFacts(x).Transmission).Distinct().ToArray();
                 var engines = compatible.Select(x => ExtractArchiveFacts(x).Engine).Distinct().ToArray();
                 var gearbox = vehicle.Transmission;
-                var engines = compatible.Select(x => ExtractArchiveFacts(x).Engine).Distinct().ToArray();
-                var engine = vehicle.Engine ?? (engines.Length == 1 ? engines[0] : null);
                 if (gearbox == "Unknown" && transmissions.Length == 1 && transmissions[0] != "Unknown"
                     && !Regex.IsMatch(CatalogNormalize(vehicle.BlockEvidence), @"(?<!\S)(?:اتومات|اتوماتیک|دنده|دستی|cvt|dct|at|mt)(?!\S)"))
                     gearbox = transmissions[0];
