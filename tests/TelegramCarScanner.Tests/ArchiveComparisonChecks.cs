@@ -87,6 +87,16 @@ internal static class ArchiveComparisonChecks
         check(ParserService.ExtractArchive(archiveOriginal, new[] { "207" }).OriginalText == archiveOriginal,
             "Real archive: original raw message preserved");
         
+        check(ParserService.ExtractArchiveFacts("دنا\nمدل 1402\nکارکرد 56هزار").Mileage == 56000, "Line safety: year is not mileage");
+        check(ParserService.ExtractArchiveFacts("207\nبرج 10\nکارکرد 4هزار").Mileage == 4000, "Line safety: month is not mileage");
+        check(ParserService.ExtractArchiveFacts("تیگارد\nمدل 1403\nکارکرد 13هزار").Mileage == 13000, "Line safety: Tigard mileage");
+        check(ParserService.ExtractArchiveFacts("مدل 1405\nکارکرد 0").Condition == "Zero", "Line safety: explicit zero");
+        check(ParserService.ExtractArchiveFacts("سورن tu5 تیوفایو").Engine == "TU5", "Line safety: equivalent engine aliases");
+        check(ParserService.ExtractArchive("207\nمدل 1405\n3/200", new[] { "207" }).Vehicles.Any(v => v.Model == "207" && v.Year == "2026"), "Line safety: numeric model and explicit year");
+        check(ParserService.ExtractArchive("اریسان مدل 1405\nبدون مانیتور\n2/165", new[] { "اریسان" }).Vehicles.Any(v => v.Trim != null && v.Trim.Contains("بدون مانیتور")), "Line safety: explicit equipment");
+        check(ParserService.ExtractArchive("207 مدل 1405\n3/200\nتارا مدل 1404\n4/100", new[] { "207", "تارا" }).Vehicles.Count == 2, "Line safety: separate vehicle blocks");
+        check(ParserService.ExtractArchiveFullPrice("دنا\nمدل 1402\nکارکرد 56هزار\n3/390 /000") == "3390", "Line safety: price and mileage separation");
+
         string Identity(string model, string trim, int year = 2026) =>
             TelegramScanService.CanonicalReferenceIdentity(model, trim, year);
         check(Identity("207 هیدرو", "") == Identity("پژو ۲۰۷", "هیدرولیک روز🔥"), "Phase 2: Peugeot aliases and noise");
