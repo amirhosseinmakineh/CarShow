@@ -96,6 +96,8 @@ namespace CarShow.BackgroundServices
                     .OrderByDescending(x => x.Length).FirstOrDefault();
                 if (prefix != model) return vehicle;
                 var trim = CleanArchiveIdentity(name[model.Length..]);
+                trim = Regex.Replace(trim, @"(?<!\S)(?:تیو\s*(?:تری|تیری|3)|tu3)(?:\s+(?:تیو\s*(?:تری|تیری|3)|tu3))+(?!\S)", "tu3");
+                trim = Regex.Replace(trim, @"(?<!\S)(?:تیو\s*(?:فایو|5)|tu5)(?:\s+(?:تیو\s*(?:فایو|5)|tu5))+(?!\S)", "tu5");
                 var candidates = catalog.Where(x => CatalogNormalize(x.Model) == model)
                     .Select(x => CleanArchiveIdentity(x.Trim)).Distinct().ToArray();
                 var exact = candidates.Where(x => ArchiveTechnicalKey(x) == ArchiveTechnicalKey(trim)).ToArray();
@@ -124,7 +126,7 @@ namespace CarShow.BackgroundServices
             key = Regex.Replace(key, @"(?<!\p{L})پانا(?:وراما)?(?!\p{L})", "پانوراما");
             key = Regex.Replace(key, @"(?<!\p{L})تیو\s*(?:تری|تیری|3)(?!\p{L})", "tu3");
             key = Regex.Replace(key, @"(?<!\p{L})تیو\s*(?:فایو|5)(?!\p{L})", "tu5");
-            return key;
+            return string.Join(" ", key.Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct());
         }
 
         internal static string ResolveArchiveTransmission(string evidence, string trim)
@@ -182,7 +184,7 @@ namespace CarShow.BackgroundServices
                 .Select(m => Regex.Replace(m.Value, @"\s+", "").Replace("تیوفایو", "TU5").Replace("تیوتری", "TU3").Replace("تیوتیری", "TU3").Replace("تیو3", "TU3").Replace("تیو5", "TU5").ToUpperInvariant()).Distinct().ToArray();
             var mileages = new HashSet<int>();
             foreach (var line in text.Split('\n'))
-            foreach (Match m in Regex.Matches(line, @"(?:کارکرد|آمپر|امپر)[^\S\r\n]*[:：]?[^\S\r\n]*(?<n>\d{1,6}(?:[/,٬.]\d{3})?)[^\S\r\n]*(?<k>هزار)?(?!\d)|(?<![\d/.,])(?<n>\d{1,6}(?:[/,٬.]\d{3})?)[^\S\r\n]*(?<k>هزار)?[^\S\r\n]*(?:تا[^\S\r\n]*(?:کار(?:کرد)?|دونه|(?:پشت[^\S\r\n]*)?[اآ]مپر)|پشت[^\S\r\n]*[اآ]مپر|[اآ]مپر|کار(?:کرد)?|کیلو[^\S\r\n]*متر|km)(?!\p{L})"))
+            foreach (Match m in Regex.Matches(line, @"(?:کارکرد|آمپر|امپر)[^\S\r\n]*[:：]?[^\S\r\n]*(?<n>\d{1,6}(?:[/,٬.]\d{3})?)[^\S\r\n]*(?<k>هزار)?(?!\d)|(?<![\d/.,])(?<n>\d{1,6}(?:[/,٬.]\d{3})?)[^\S\r\n]*(?<k>هزار)?[^\S\r\n]*(?:تا[^\S\r\n]*(?:کار(?:کرد)?|دونه|(?:پشت[^\S\r\n]*)?[\u0627\u0622]مپر)|پشت[^\S\r\n]*[\u0627\u0622]مپر|[\u0627\u0622]مپر|کار(?:کرد)?|کیلو[^\S\r\n]*متر|km)(?!\p{L})"))
             {
                 if (int.TryParse(Regex.Replace(m.Groups["n"].Value, @"[/,٬.]", ""), out var n))
                     {
@@ -250,7 +252,9 @@ namespace CarShow.BackgroundServices
 
         private static string? FindArchiveYear(string line, bool header)
         {
-            var text = Regex.Split(NormalizeArchiveEvidence(line), @"تحویل|پلاک|کارکرد|آمپر|امپر|قیمت|مبلغ|بیعانه|اقساط")[0];
+            var normalizedLine = NormalizeArchiveEvidence(line);
+            if (Regex.IsMatch(normalizedLine, @"^\s*پلاک\s+(?:13|14|20)\d{2}")) return null;
+            var text = Regex.Split(normalizedLine, @"تحویل|پلاک|کارکرد|آمپر|امپر|قیمت|مبلغ|بیعانه|اقساط")[0];
             var years = new HashSet<string>();
             foreach (Match match in Regex.Matches(text, @"(?<![\p{L}\d/.,-])(?:13\d{2}|14\d{2}|20\d{2}|39\d|40\d|[89]\d|0\d)(?!\d)(?=$|\s|[/.,]|روز|برج|فعال|ب\d)"))
             {
