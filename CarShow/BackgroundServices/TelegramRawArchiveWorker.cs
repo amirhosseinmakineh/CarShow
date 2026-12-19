@@ -269,6 +269,8 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
             var posts = new List<RawPost>();
             var successfulChannels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var channelErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var channelPostCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var channelLatestPosts = new Dictionary<string, DateTimeOffset?>(StringComparer.OrdinalIgnoreCase);
             using var semaphore = new SemaphoreSlim(3);
             var tasks = Channels.Select(async username =>
             {
@@ -276,7 +278,13 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 try
                 {
                     var result = await FetchChannelAsync(username, cutoff, windowEnd, ct);
-                    lock (posts) { posts.AddRange(result); successfulChannels.Add(username); }
+                    lock (posts)
+                    {
+                        posts.AddRange(result);
+                        successfulChannels.Add(username);
+                        channelPostCounts[username] = result.Count;
+                        channelLatestPosts[username] = result.Count == 0 ? null : result.Max(p => p.PublishedAt);
+                    }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex)
@@ -385,6 +393,13 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                     windowStart = cutoff, windowEnd, configuredChannels = Channels.Length,
                     successfulChannels = successfulChannels.OrderBy(x => x).ToArray(),
                     failedChannels = channelErrors.Keys.OrderBy(x => x).ToArray(),
+                    failedChannelReasons = channelErrors.OrderBy(x => x.Key)
+                        .Select(x => new { channel = x.Key, error = x.Value }).ToArray(),
+                    channelCoverage = channelPostCounts.OrderBy(x => x.Key)
+                        .Select(x => new { channel = x.Key, messagesInWindow = x.Value,
+                            latestMessageAt = channelLatestPosts[x.Key] }).ToArray(),
+                    channelsWithoutRecentPosts = channelPostCounts.Where(x => x.Value == 0)
+                        .Select(x => x.Key).OrderBy(x => x).ToArray(),
                     receivedMessages = posts.Count, storedMessages = batch.Rows.Count,
                     duplicateMessageIds = posts.Count - uniquePosts.Count,
                     crossChannelDuplicateGroups = duplicateGroups.Length,
