@@ -176,7 +176,7 @@ namespace CarShow.BackgroundServices
             var engines = Regex.Matches(text, @"(?<![\p{L}\d])(?:tu\s*[35]p?|ef\s*7p?|xu\s*7p?|تیو\s*(?:فایو|5|تری|تیری|3))(?![\p{L}\d])")
                 .Select(m => Regex.Replace(m.Value, @"\s+", "").Replace("تیوفایو", "TU5").Replace("تیوتری", "TU3").Replace("تیوتیری", "TU3").Replace("تیو3", "TU3").Replace("تیو5", "TU5").ToUpperInvariant()).Distinct().ToArray();
             var mileages = new HashSet<int>();
-            foreach (Match m in Regex.Matches(text, @"(?:کارکرد|آمپر|امپر)\s*[:：]?\s*(?<n>\d{1,6}(?:[/,٬.]\d{3})?)\s*(?<k>هزار)?(?!\d)|(?<![\d/.,])(?<n>\d{1,6}(?:[/,٬.]\d{3})?)\s*(?<k>هزار)?\s*(?:تا\s*(?:کار(?:کرد)?|دونه|(?:پشت\s*)?[اآ]مپر)|پشت\s*[اآ]مپر|کار(?:کرد)?|کیلو\s*متر|km)(?!\p{L})"))
+            foreach (Match m in Regex.Matches(text, @"(?:کارکرد|آمپر|امپر)\s*[:：]?\s*(?<n>\d{1,6}(?:[/,٬.]\d{3})?)\s*(?<k>هزار)?(?!\d)|(?<![\d/.,])(?<n>\d{1,6}(?:[/,٬.]\d{3})?)\s*(?<k>هزار)?\s*(?:تا\s*(?:کار(?:کرد)?|دونه|(?:پشت\s*)?[اآ]مپر)|پشت\s*[اآ]مپر|[اآ]مپر|کار(?:کرد)?|کیلو\s*متر|km)(?!\p{L})"))
             {
                 if (int.TryParse(Regex.Replace(m.Groups["n"].Value, @"[/,٬.]", ""), out var n))
                     {
@@ -236,7 +236,7 @@ namespace CarShow.BackgroundServices
         {
             if (Regex.IsMatch(line, @"^(?:207|206|405|301)$")) return true;
             if (!Regex.IsMatch(line, @"^[\p{L}\d]") || !Regex.IsMatch(line, @"\p{L}")) return false;
-            if (Regex.IsMatch(line, @"^(?:قیمت|مبلغ|مدل|سال|تولید|تحویل|پلاک|کارکرد|آمپر|امپر|برج|روز|با\s|بدون\s|مدارک|سند|گارانتی|تماس|شماره|آدرس|تبریک|تسلیت|سلام|خریدار|معاوضه|تومان|میلیون|میلیارد|سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$)")) return false;
+            if (Regex.IsMatch(line, @"^(?:موجودی|حواله|خریدارم|حریدارم|قیمت|مبلغ|مدل|سال|تولید|تحویل|پلاک|کارکرد|آمپر|امپر|برج|روز|با\s|بدون\s|مدارک|سند|گارانتی|تماس|شماره|آدرس|تبریک|تسلیت|سلام|خریدار|معاوضه|تومان|میلیون|میلیارد|سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$)")) return false;
             if (Regex.IsMatch(line, @"^\d+(?:[/.,]\d+)*\s*(?:تومان|تومن|میلیون|میلیارد|روز|برج|آمپر|کیلومتر|هزار|تا|عدد|ب\d)")) return false;
             return Regex.IsMatch(line, @"^(?:فروش\s+)?[\p{L}\d]+(?:[\s-]+[\p{L}\d]+){0,14}(?:\s*[/.,]\d+)?(?:\s|$)")
                 && !Regex.IsMatch(line, @"https?://|@|عضویت|کانال|تخفیف|مبارک|تسلیت");
