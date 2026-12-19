@@ -149,7 +149,10 @@ namespace CarShow.BackgroundServices
 
         internal static string CleanArchiveIdentity(string? value)
         {
-            var text = CatalogNormalize(NormalizeArchiveEvidence(value));
+            // Remove slash-prefixed delivery months before CatalogNormalize
+            // discards the slash and turns them into stray trim digits.
+            var normalized = Regex.Replace(NormalizeArchiveEvidence(value), @"(?<!\S)/\d{1,2}(?!\S)", " ");
+            var text = CatalogNormalize(normalized);
             text = Regex.Replace(text, @"^207(?=\p{L})", "207 ");
             text = Regex.Replace(text, @"\s+(?:سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$).*$", "");
             text = Regex.Replace(text, @"(?<!\S)(?:روز\s*(?:تهران|طهران|اصفهان)|روزتهران|روزاصفهان)(?!\S)", " ");
