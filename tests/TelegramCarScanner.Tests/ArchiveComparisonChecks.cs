@@ -27,6 +27,19 @@ internal static class ArchiveComparisonChecks
         check(ParserService.ExtractArchiveFullPrice("تارا\nکارکرد ۵/۰۰۰\n۳/۲۲۳") == "3223", "Archive price: mileage excluded");
         check(ParserService.ExtractArchiveFullPrice("تارا\n۳/۲۲۳\nقیمت ۴ میلیارد") == null, "Archive price: conflicting units");
         check(ParserService.ExtractArchive("مزدا 3 مدل ۹۶\n۶/۳۰۰").Vehicles.Any(v => v.Year == "2017"), "Archive year: labelled short Persian year");
+        check(ParserService.ExtractArchive("سورن تیو فایو مدل۱۴۰۵ روز تهران\n۳/۲۶۰/۰۰۰").Vehicles.Any(v => v.Year == "2026" && v.Price == "3260"), "Archive real data: attached year and grouped price");
+        check(ParserService.CleanArchiveIdentity("ریرا تیتانیوم روز طهران") == "ریرا تیتانیوم", "Archive real data: delivery noise");
+        check(ParserService.CleanArchiveIdentity("تیگارد x35مشکی") == "تیگارد x35", "Archive real data: attached color");
+        check(ParserService.ExtractArchiveFacts("کارکرد ۵.۰۰۰").Mileage == 5000, "Archive real data: dotted mileage");
+        check(ParserService.ExtractArchiveFacts("۲۰۷ اتومات دنده دستی").Transmission == "Unknown", "Archive real data: conflicting gearbox");
+        check(ParserService.ResolveArchiveTransmission("Unknown", "اتومات") == "Unknown", "Archive real data: no unsupported gearbox inference");
+        check(ParserService.ExtractArchiveFullPrice("تارا\n۳/۲۶۰/۰۰۰\nشماره 09123456789") == "3260", "Archive real data: grouped price and phone");
+        check(ParserService.ExtractArchiveFullPrice("تارا\n۳/۲۶۰\n۳۷ تا کار") == "3260", "Archive real data: mileage not price");
+        var gearboxCatalog = new[] { (Model: "تارا", Trim: "v1 دنده"), (Model: "تارا", Trim: "v4 اتومات") };
+        check(ParserService.ExtractArchiveWithCatalog("تارا v1 مدل۱۴۰۵\n۳/۲۶۰", gearboxCatalog).Vehicles.Any(v => v.Model == "تارا" && v.Transmission == "Manual"), "Catalog archive: unique compatible manual trim");
+        check(ParserService.ExtractArchiveWithCatalog("تارا v4 مدل۱۴۰۵\n۴/۲۶۰", gearboxCatalog).Vehicles.Any(v => v.Transmission == "Automatic"), "Catalog archive: unique compatible automatic trim");
+        check(ParserService.ExtractArchiveWithCatalog("تارا مدل۱۴۰۵\n۳/۲۶۰", gearboxCatalog).Vehicles.Any(v => v.Transmission == "Unknown"), "Catalog archive: ambiguous gearbox remains unknown");
+        check(ParserService.ExtractArchiveWithCatalog("تارا v1 اتومات دنده مدل۱۴۰۵\n۳/۲۶۰", gearboxCatalog).Vehicles.Any(v => v.Transmission == "Unknown"), "Catalog archive: contradictory evidence remains unknown");
         string Identity(string model, string trim, int year = 2026) =>
             TelegramScanService.CanonicalReferenceIdentity(model, trim, year);
         check(Identity("207 هیدرو", "") == Identity("پژو ۲۰۷", "هیدرولیک روز🔥"), "Phase 2: Peugeot aliases and noise");
