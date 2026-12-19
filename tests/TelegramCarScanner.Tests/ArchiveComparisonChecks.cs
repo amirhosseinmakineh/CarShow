@@ -40,6 +40,22 @@ internal static class ArchiveComparisonChecks
         check(ParserService.ExtractArchiveWithCatalog("تارا v4 مدل۱۴۰۵\n۴/۲۶۰", gearboxCatalog).Vehicles.Any(v => v.Transmission == "Automatic"), "Catalog archive: unique compatible automatic trim");
         check(ParserService.ExtractArchiveWithCatalog("تارا مدل۱۴۰۵\n۳/۲۶۰", gearboxCatalog).Vehicles.Any(v => v.Transmission == "Unknown"), "Catalog archive: ambiguous gearbox remains unknown");
         check(ParserService.ExtractArchiveWithCatalog("تارا v1 اتومات دنده مدل۱۴۰۵\n۳/۲۶۰", gearboxCatalog).Vehicles.Any(v => v.Transmission == "Unknown"), "Catalog archive: contradictory evidence remains unknown");
+        check(ParserService.ExtractArchiveFacts("1500 تا پشت امپر\n09128163578").Mileage == 1500, "Production: phone is not mileage");
+        check(ParserService.ExtractArchiveFacts("600 تا امپر\nبه رویت صفر").Condition == "Used", "Production: positive mileage overrides zero");
+        check(ParserService.ExtractArchiveFacts("8هزار کار").Mileage == 8000, "Production: thousand mileage");
+        check(ParserService.ExtractArchiveFacts("2/500تادونه مشابه صفر").Mileage == 2500, "Production: grouped mileage");
+        check(ParserService.ExtractArchiveFacts("تیوتیری").Engine == "TU3", "Production: engine alias");
+        check(ParserService.ExtractArchiveFacts("فروش تمام شد").SaleStatus == "Sold", "Production: sold");
+        check(ParserService.ExtractArchiveFacts("فروش قسطی").SaleStatus == "NonFullSale", "Production: installment");
+        check(ParserService.ExtractArchiveFullPrice("با پلاک 9/450/000/000") == "9450", "Production: plate and full price");
+        check(ParserService.ExtractArchiveFullPrice("رینگ 3/360/000") == "3360", "Production: wheel and full price");
+        check(ParserService.CleanArchiveIdentity("سورن برقی 2 دستگاه") == "سورن برقی", "Production: quantity is not trim");
+        check(ParserService.ExtractArchive("تویوتا کمری\n۲۰۰۰ دولیتری هیبرید سفید ۲۰۲۵ پلاک روز", new[] { "تویوتا کمری" }).Vehicles.Any(v => v.Year == "2025"), "Production: engine displacement is not year");
+        check(ParserService.ExtractArchiveFacts("۸هزار کار").Condition == "Used", "Production: Persian mileage");
+        check(ParserService.ExtractArchiveFacts("حواله تارا v4").SaleStatus == "NonFullSale", "Production: allocation");
+        check(ParserService.ExtractArchiveFacts("تمام شد").SaleStatus == "Sold", "Production: sold wording");
+        check(ParserService.ExtractArchiveFullPrice("۳/۲۶۰\n۸هزار کار\n09128163578") == "3260", "Production: price separated from mileage");
+        check(ParserService.ExtractArchiveWithCatalog("207 پانا اتومات مدل 1405\n4600", new[] { (Model: "207", Trim: "پانوراما اتوماتیک tu5") }).Vehicles.Any(v => v.Transmission == "Automatic" && v.Engine == "TU5"), "Production: technical catalog aliases");
         string Identity(string model, string trim, int year = 2026) =>
             TelegramScanService.CanonicalReferenceIdentity(model, trim, year);
         check(Identity("207 هیدرو", "") == Identity("پژو ۲۰۷", "هیدرولیک روز🔥"), "Phase 2: Peugeot aliases and noise");
