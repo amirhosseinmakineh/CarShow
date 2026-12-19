@@ -56,6 +56,37 @@ internal static class ArchiveComparisonChecks
         check(ParserService.ExtractArchiveFacts("تمام شد").SaleStatus == "Sold", "Production: sold wording");
         check(ParserService.ExtractArchiveFullPrice("۳/۲۶۰\n۸هزار کار\n09128163578") == "3260", "Production: price separated from mileage");
         check(ParserService.ExtractArchiveWithCatalog("207 پانا اتومات مدل 1405\n4600", new[] { (Model: "207", Trim: "پانوراما اتوماتیک tu5") }).Vehicles.Any(v => v.Transmission == "Automatic" && v.Engine == "TU5"), "Production: technical catalog aliases");
+
+        // Regression fixtures from the 2026-12-19 Telegram archive after deployment.
+        check(ParserService.NormalizeArchiveEvidence("207اتومات فلز").Contains("207 اتومات فلز"), "Real archive: glued model and automatic gearbox");
+        check(ParserService.NormalizeArchiveEvidence("207 پانااتومات").Contains("پانا اتومات"), "Real archive: glued panorama and automatic");
+        check(ParserService.ExtractArchiveFacts("207اتومات فلز").Transmission == "Automatic", "Real archive: automatic without model separator");
+        check(ParserService.ExtractArchiveFacts("207 اتو فلز").Transmission == "Automatic", "Real archive: abbreviated automatic");
+        check(ParserService.ExtractArchiveFacts("207 پانااتومات").Transmission == "Automatic", "Real archive: glued panorama automatic recognized");
+        check(ParserService.ExtractArchiveFullPrice("دنا 6 سرعته\n3/390 /000") == "3390", "Real archive: whitespace inside full price grouping");
+        check(ParserService.ExtractArchiveFacts("هایما s7\n800 امپر").Mileage == 800, "Real archive: bare odometer suffix");
+        check(ParserService.ExtractArchiveFacts("چانگان cs55\n270 امپر").Condition == "Used", "Real archive: bare odometer implies used");
+        check(ParserService.CleanArchiveIdentity("سورن موتور پارس برقی /8 با رینگ") == "سورن موتور پارس برقی با رینگ", "Real archive: delivery month removed from trim");
+        check(ParserService.ExtractArchive("حواله\n207اتومات فلز مدل 1405\n3/600", new[] { "207" })
+            .Vehicles.Any(v => v.SaleStatus == "NonFullSale" && !v.IsSale && v.Price == null), "Real archive: message-wide allocation excludes full price");
+        check(ParserService.ExtractArchive("موجودی کارکرده نمایشگاه\nکوییک gxr مدل 1405\n2/500 تا دونه\n2/100\nتارا v1 مدل 1405\n3/300",
+            new[] { "کوییک", "تارا" }).Vehicles.Count(v => v.Condition == "Used") == 2, "Real archive: multi-vehicle used inventory heading");
+        check(ParserService.ExtractArchive("موجودی صفر\nتارا v1 مدل 1405\n3/390", new[] { "تارا" })
+            .Vehicles.Any(v => v.Condition == "Zero"), "Real archive: zero inventory heading applies to block");
+        check(ParserService.ExtractArchive("207\nفلز\nدنده\nروز\nسفید", new[] { "207" })
+            .Vehicles.Any(v => v.Model == "207" && v.Transmission == "Manual" && v.Trim != null && v.Trim.Contains("فلز")), "Real archive: split technical trim across lines");
+        check(ParserService.ExtractArchive("تاراv4\nسفید\nروز", new[] { "تارا" })
+            .Vehicles.Any(v => v.Model == "تارا" && v.Trim != null && v.Trim.Contains("v4")), "Real archive: attached catalog trim");
+        check(ParserService.ExtractArchive("207 پانااتومات مدل 1405\n4/460", new[] { "207" })
+            .Vehicles.Any(v => v.Transmission == "Automatic" && v.Price == "4460" && v.Year == "2026"), "Real archive: normalized gearbox with price and year");
+        check(ParserService.ExtractArchiveFullPrice("پراید بار\nمدل 1404\nقیمت :1550تخفیف پایه معامله\n09142084538") == "1550",
+            "Real archive: explicitly labelled price before discount");
+        check(ParserService.ExtractArchiveFacts("200 امپر\nبه رویت صفر").Condition == "Used",
+            "Real archive: positive odometer takes precedence over sales wording");
+        const string archiveOriginal = "حواله\n207اتومات فلز مدل 1405\n3/600";
+        check(ParserService.ExtractArchive(archiveOriginal, new[] { "207" }).OriginalText == archiveOriginal,
+            "Real archive: original raw message preserved");
+        
         string Identity(string model, string trim, int year = 2026) =>
             TelegramScanService.CanonicalReferenceIdentity(model, trim, year);
         check(Identity("207 هیدرو", "") == Identity("پژو ۲۰۷", "هیدرولیک روز🔥"), "Phase 2: Peugeot aliases and noise");
