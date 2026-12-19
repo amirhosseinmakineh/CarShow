@@ -67,6 +67,37 @@ namespace CarShow.BackgroundServices
             return new ArchivePayload(2, message, vehicles);
         }
 
+        internal static ArchivePayload ExtractArchiveWithCatalog(string message,
+            IReadOnlyCollection<(string Model, string Trim)> catalog)
+        {
+            var models = catalog.Select(x => x.Model).Distinct().ToArray();
+            var payload = ExtractArchive(message, models);
+            return payload with { Vehicles = payload.Vehicles.Select(vehicle =>
+            {
+                var name = CleanArchiveIdentity(vehicle.Evidence);
+                var model = ResolveCatalogModel(name, models);
+                if (model == null) return vehicle;
+                var prefix = models.Select(CatalogNormalize).Distinct()
+                    .Where(x => x.Length > 0 && (name == x || name.StartsWith(x + " ", StringComparison.Ordinal)))
+                    .OrderByDescending(x => x.Length).FirstOrDefault();
+                if (prefix != model) return vehicle;
+                var trim = CleanArchiveIdentity(name[model.Length..]);
+                var candidates = catalog.Where(x => CatalogNormalize(x.Model) == model)
+                    .Select(x => CleanArchiveIdentity(x.Trim)).Distinct().ToArray();
+                var exact = candidates.Where(x => x == trim).ToArray();
+                var compatible = exact.Length > 0 ? exact : candidates.Where(x =>
+                    trim.Length == 0 || TrimContains(x, trim)).ToArray();
+                var transmissions = compatible.Select(x => ExtractArchiveFacts(x).Transmission).Distinct().ToArray();
+                var gearbox = vehicle.Transmission;
+                if (gearbox == "Unknown" && transmissions.Length == 1 && transmissions[0] != "Unknown"
+                    && !Regex.IsMatch(CatalogNormalize(vehicle.BlockEvidence), @"(?<!\S)(?:اتومات|اتوماتیک|دنده|دستی|cvt|dct|at|mt)(?!\S)"))
+                    gearbox = transmissions[0];
+                if (gearbox != "Unknown" && transmissions.Length == 1 && transmissions[0] != "Unknown"
+                    && transmissions[0] != gearbox) gearbox = "Unknown";
+                return vehicle with { Model = model, Trim = trim, Transmission = gearbox };
+            }).ToList() };
+        }
+
         internal static string ResolveArchiveTransmission(string evidence, string trim)
         {
             var inferred = ExtractArchiveFacts(trim).Transmission;
