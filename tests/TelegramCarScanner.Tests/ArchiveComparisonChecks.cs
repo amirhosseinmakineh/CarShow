@@ -97,6 +97,17 @@ internal static class ArchiveComparisonChecks
         check(ParserService.ExtractArchive("207 مدل 1405\n3/200\nتارا مدل 1404\n4/100", new[] { "207", "تارا" }).Vehicles.Count == 2, "Line safety: separate vehicle blocks");
         check(ParserService.ExtractArchiveFullPrice("دنا\nمدل 1402\nکارکرد 56هزار\n3/390 /000") == "3390", "Line safety: price and mileage separation");
 
+        foreach (var sample in new[] { (Year: "402", Km: 47000), ("400", 82000), ("1404", 45000), ("2024", 67000), ("403", 15000), ("404", 37000), ("404", 20000), ("404", 12000), ("2", 13000), ("6", 2000), ("402", 90000) })
+            check(ParserService.ExtractArchiveFacts(sample.Item1 + " کارکرد " + (sample.Item2 / 1000) + " هزار").Mileage == sample.Item2, "Explicit mileage: " + sample.Item1 + "/" + sample.Item2);
+        check(ParserService.ExtractArchive("channel pinned «سورن مدل 1405»").Vehicles.Count == 0, "Service message excluded");
+        check(ParserService.ExtractArchiveFacts("حریدارم").SaleStatus == "Wanted", "Buyer typo");
+        check(ParserService.ExtractArchiveFacts("تمام تهران❌").SaleStatus == "Sold", "Sold Tehran");
+        check(ParserService.ExtractArchive("207\nپانا\nرینگ\nمدل 1405", new[] { "207" }).Vehicles.Any(v => v.Trim.Contains("رینگ")), "Standalone rim");
+        check(ParserService.ExtractArchiveFacts("tu-5 تیوفایو").Engine == "TU5", "Engine: equivalent aliases");
+        check(ParserService.ExtractArchiveFacts("ef-7 p").Engine == "EF7P", "Engine: EF7P");
+        check(ParserService.ExtractArchiveFacts("xu-7 p").Engine == "XU7P", "Engine: XU7P");
+        check(ParserService.ExtractArchiveFacts("tu3 tu5").Engine == null, "Engine: conflicting evidence");
+        check(ParserService.ExtractArchiveWithCatalog("207 پانا مدل 1405\ntu3 tu5", new[] { (Model: "207", Trim: "پانا tu5") }).Vehicles.All(v => v.Engine == null), "Engine: catalog cannot override conflict");
         string Identity(string model, string trim, int year = 2026) =>
             TelegramScanService.CanonicalReferenceIdentity(model, trim, year);
         check(Identity("207 هیدرو", "") == Identity("پژو ۲۰۷", "هیدرولیک روز🔥"), "Phase 2: Peugeot aliases and noise");
