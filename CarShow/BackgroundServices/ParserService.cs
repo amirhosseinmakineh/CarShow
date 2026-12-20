@@ -77,7 +77,7 @@ namespace CarShow.BackgroundServices
                     else if (matched == normalized) identity = (matched, "");
                 }
                 vehicles.Add(new ArchivedVehicle(null, identity.Model, identity.Trim, year, price,
-                    facts.SaleStatus == "Available", name, name, ResolveArchiveTransmission(facts.Transmission, identity.Trim), facts.Engine,
+                    facts.SaleStatus == "Available", name, string.Join(" ", new[] { identity.Model, identity.Trim }.Where(x => x.Length > 0)), ResolveArchiveTransmission(facts.Transmission, identity.Trim), facts.Engine,
                     facts.Condition, facts.Mileage, facts.SaleStatus, block));
             }
             return new ArchivePayload(2, message, vehicles);
@@ -162,6 +162,7 @@ namespace CarShow.BackgroundServices
             var normalized = Regex.Replace(NormalizeArchiveEvidence(value), @"(?<!\S)/\d{1,2}(?!\S)", " ");
             var text = CatalogNormalize(normalized);
             text = Regex.Replace(text, @"^ایکس\s*33\s+x33(?=\s|$)", "ایکس 33");
+            text = Regex.Replace(text, @"(?<!\S)اطلس\s+اس\s+s(?!\S)", "اطلس s");
             text = Regex.Replace(text, @"^(207|206|405|301|اریسان|ریرا)(?:\s+\1)+(?=\s|$)", "$1");
             text = Regex.Replace(text, @"^207(?=\p{L})", "207 ");
             text = Regex.Replace(text, @"\s+(?:سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$).*$", "");
@@ -207,7 +208,7 @@ namespace CarShow.BackgroundServices
                 }
             }
             int? mileage = mileages.Count == 1 ? mileages.Single() : null;
-            var used = mileages.Any(n => n > 0) || Regex.IsMatch(text, @"کارکرده|دست\s*دوم|(?:مشابه|در\s*حد)\s*صفر");
+            var used = mileages.Any(n => n > 0) || Regex.IsMatch(text, @"کارکرده|دست\s*دوم|(?:مشابه|در\s*حد|به\s*رو[یئ]ت)\s*صفر");
             var zero = !Regex.IsMatch(text, @"(?:مشابه|به\s*روی[تیت]|در\s*حد)\s*صفر") && Regex.IsMatch(text, @"(?<!\p{L})(?:صفر(?:\s*کیلومتر)?|خشک)(?!\p{L})") || mileage == 0;
             var status = Regex.IsMatch(text, @"فروخته\s*شد|تمام\s*[❌✖]|تمام\s*برکت|تمام\s+تهران\s*[❌✖]|تمام\s*شد|فروش\s*تمام\s*شد|اتمام\s*موجودی|(?:^|\n)\s*تمام\s*(?:$|\n)") ? "Sold" :
                 Regex.IsMatch(text, @"حواله|پیش\s*فروش|پیش\s*پرداخت|اقساط|بیعانه|قسطی|ودیعه|ثبت\s*نام") ? "NonFullSale" :
@@ -229,7 +230,7 @@ namespace CarShow.BackgroundServices
             // Exclude non-price lines before the existing unit-aware parser.
             var lines = NormalizeArchiveEvidence(block).Split('\n').Select(line =>
             {
-                line = Regex.Replace(line, @"^\s*پلاک\s*(?:13|14|20)\d{2}\s*(?:روز|برج\s*\d{1,2})?\s*(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}])(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}\s\uFE0F])*?(?<price>\d{4,5})(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}\s\uFE0F])*$", "قیمت ${price}");
+                line = Regex.Replace(line, @"^\s*پلاک\s*(?:13|14|20)\d{2}\s*(?:روز|برج\s*\d{1,2}(?!\d))?\s*(?:حومه|تهران|اپکویی)?\s*(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}])(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}\s\uFE0F])*?(?:فردایی\s*)?(?<price>\d{4,5})(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}\s\uFE0F])*$", "قیمت ${price}");
                 line = Regex.Replace(line, @"^(?:با\s*پلاک|رینگ)\s+(?=\d{1,3}(?:/\d{3}){1,3}\s*$)", "قیمت ");
                 // Keep an explicitly labelled full price even when the seller
                 // appends "تخفیف" without a separator.
@@ -504,11 +505,11 @@ namespace CarShow.BackgroundServices
 
                 return models.Any(model =>
                 {
-                    var token = CatalogNormalize(model);
+                    var token = CatalogNormalize(NormalizeArchiveEvidence(model));
                     if (token.Length == 0) return false;
                     // Avoid interpreting numeric catalog names as delivery months.
                     if (Regex.IsMatch(token, @"^\d{1,2}$")) return false;
-                    var normalized = Regex.Replace(CatalogNormalize(line), @"(?<=\d)(?=\p{L})", " ");
+                    var normalized = Regex.Replace(CatalogNormalize(NormalizeArchiveEvidence(line)), @"(?<=\d)(?=\p{L})", " ");
                     token = Regex.Replace(token, @"(?<=\d)(?=\p{L})", " ");
                     return normalized.Equals(token, StringComparison.Ordinal) ||
                         normalized.StartsWith(token + " ", StringComparison.Ordinal);
