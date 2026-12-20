@@ -103,6 +103,17 @@ internal static class ArchiveComparisonChecks
         check(ParserService.ExtractArchiveFacts("حریدارم").SaleStatus == "Wanted", "Buyer typo");
         check(ParserService.ExtractArchiveFacts("تمام تهران❌").SaleStatus == "Sold", "Sold Tehran");
         check(ParserService.ExtractArchive("207\nپانا\nرینگ\nمدل 1405", new[] { "207" }).Vehicles.Any(v => v.Trim.Contains("رینگ")), "Standalone rim");
+        var sportageCamera = ParserService.ExtractArchive("اسپورتیج سفید کوشا\nفول (دوربین)\nبا کارشناسی مدل 2026\nقابل تحویل پلاک تهران", new[] { "اسپورتیج" }).Vehicles;
+        check(sportageCamera.Count == 1 && sportageCamera[0].Year == "2026" && sportageCamera[0].DisplayName!.Contains("دوربین"), "Camera equipment stays with Sportage");
+        check(ParserService.ExtractArchiveFacts("500 دونه پشت امپر").Mileage == 500, "Odometer pieces format");
+        check(ParserService.ExtractArchiveFacts("500 دونه پشت امپر").Condition == "Used", "Odometer pieces used");
+        check(ParserService.ExtractArchiveFacts("پشت آمپر\n49 هزار").Mileage == 49000, "Multiline odometer thousands");
+        check(ParserService.ExtractArchiveFacts("پشت آمپر\n30هزار").Mileage == 30000, "Multiline compact odometer");
+        check(ParserService.ExtractArchiveFacts("کارکرد\n3100").Mileage == null, "Unlabelled next line not mileage");
+        var usedInventory = ParserService.ExtractArchive("خودروهای کارکرده\n207 پانا 1402\nدنا بورسی 1403").Vehicles;
+        check(usedInventory.Count == 2 && usedInventory.All(v => v.Condition == "Used"), "Shared used inventory heading");
+        check(ParserService.CleanArchiveIdentity("207 پانا پشت") == "207 پانا", "Dangling odometer word removed");
+        check(ParserService.CleanArchiveIdentity("اسپورتیج فول دوربین").Contains("فول دوربین"), "Camera trim preserved");
         var equipment = ParserService.ExtractArchive("آریسان اریسان خاکستری\nفاقد مولتی\nمدل 405 برج روز اپکویی\nکالج\n2.190", new[] { "اریسان" }).Vehicles;
         check(equipment.Count == 1 && equipment[0].Price == "2190" && equipment[0].Trim.Contains("مولتی"), "Equipment is not a second vehicle");
         check(ParserService.CleanArchiveIdentity("کرولا کراس با") == "کرولا کراس", "Dangling with removed");
