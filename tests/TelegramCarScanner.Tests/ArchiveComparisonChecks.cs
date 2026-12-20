@@ -103,6 +103,15 @@ internal static class ArchiveComparisonChecks
         check(ParserService.ExtractArchiveFacts("حریدارم").SaleStatus == "Wanted", "Buyer typo");
         check(ParserService.ExtractArchiveFacts("تمام تهران❌").SaleStatus == "Sold", "Sold Tehran");
         check(ParserService.ExtractArchive("207\nپانا\nرینگ\nمدل 1405", new[] { "207" }).Vehicles.Any(v => v.Trim.Contains("رینگ")), "Standalone rim");
+        var repeated = ParserService.ExtractArchiveWithCatalog("207 207 دنده فلز مدل 1405\n3107", new[] { (Model: "207", Trim: "دنده فلز") }).Vehicles;
+        check(repeated.Count == 1 && repeated[0].Trim == "دنده فلز", "Catalog repeated model removed");
+        check(ParserService.CleanArchiveIdentity("ایکس 33 x33 li کراس") == "ایکس 33 li کراس", "Bilingual repeated model removed");
+        check(ParserService.ExtractArchiveFullPrice("پلاک1405روز🔥 2965😉🚨") == "2965", "Plate line separate price");
+        check(ParserService.ExtractArchiveFullPrice("پلاک1405 برج 7") == null, "Plate date is not price");
+        check(ParserService.ExtractArchiveFacts("در حد صفر").Condition == "Used", "Near zero is used");
+        check(ParserService.NormalizeArchiveEvidence("تاراV1سفید").Contains("تارا v1 سفید"), "Attached catalog variant");
+        var separate = ParserService.ExtractArchive("207 دنده مدل 1405\n3107\nتارا v1 مدل 1404\n3155", new[] { "207", "تارا" }).Vehicles;
+        check(separate.Count == 2 && separate[0].Price == "3107" && separate[1].Price == "3155", "Separate vehicle price blocks");
         check(ParserService.ExtractArchiveFacts("tu-5 تیوفایو").Engine == "TU5", "Engine: equivalent aliases");
         check(ParserService.ExtractArchiveFacts("ef-7 p").Engine == "EF7P", "Engine: EF7P");
         check(ParserService.ExtractArchiveFacts("xu-7 p").Engine == "XU7P", "Engine: XU7P");
