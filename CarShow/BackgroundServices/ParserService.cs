@@ -460,7 +460,7 @@ namespace CarShow.BackgroundServices
                 RegexOptions.Compiled);
 
             private static readonly Regex PhoneRegex = new Regex(
-                @"09[\s\-]*\d{9}",
+                @"(?<![\d.,/])(?:\+98|0098|0)[ \t\u200c\-()]*(?:9(?:[ \t\u200c\-()]*\d){9}|[1-8](?:[ \t\u200c\-()]*\d){9})(?![\d.,/])",
                 RegexOptions.Compiled);
 
             private static readonly Regex MileageRegex = new Regex(
