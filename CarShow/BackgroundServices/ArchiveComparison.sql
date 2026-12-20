@@ -24,28 +24,10 @@ Archive AS
         V.Price,
         V.IsSale,
         M.OriginalText,
-        CASE WHEN  Deduplicated A
-    CROSS APPLY OPENJSON(A.Metadata)
-    WITH
-    (
-        Version INT,
-        OriginalText NVARCHAR(MAX)
-    ) M
-    CROSS APPLY OPENJSON(A.Metadata, '$.Vehicles')
-    WITH
-    (
-        Model NVARCHAR(200),
-        Trim NVARCHAR(200),
-        Year NVARCHAR(10),
-        Price NVARCHAR(100),
-        IsSale BIT
-    ) V
-    WHERE A.RowNum = 1
-      AND M.Version = 2
-      AND N' ' + REPLACE(REPLACE(CONCAT(V.Model, N' ', V.Trim), NCHAR(8204), N' '), N'ي', N'ی') + N' ' NOT LIKE N'% حواله %'
+        CASE WHEN N' ' + REPLACE(REPLACE(CONCAT(V.Model, N' ', V.Trim), NCHAR(8204), N' '), N'ي', N'ی') + N' ' NOT LIKE N'% حواله %'
       AND NOT ( (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) = 1
-          AND ISNULL(M.OriginalText, N'') LIKE N'%حواله%')
-      AND NOT ( (M.OriginalText IS NOT NULL) AND (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) = 1 AND EXISTS (
+          AND ISNULL(M.OriginalText, N'') LIKE N'%حواله%') THEN 0 ELSE 1 END AS LegacyNonFullSale,
+        CASE WHEN NOT ( (M.OriginalText IS NOT NULL) AND (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) = 1 AND EXISTS (
           SELECT 1 FROM (VALUES (TRANSLATE(REPLACE(REPLACE(REPLACE(M.OriginalText, NCHAR(8204), N' '), NCHAR(13), N' '), NCHAR(10), N' '), N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يك', N'01234567890123456789یک'))) T(TextValue)
           WHERE T.TextValue LIKE N'%[1-9][0-9] هزار کیلومتر%'
              OR T.TextValue LIKE N'%[1-9] هزار کیلومتر%'
@@ -53,7 +35,26 @@ Archive AS
              OR T.TextValue LIKE N'%[1-9][0-9][0-9][0-9][0-9] کیلومتر%'
              OR T.TextValue LIKE N'%کارکرد%[1-9] هزار%'
              OR T.TextValue LIKE N'%کارکرد%[1-9][0-9] هزار%'
-      ))
+      )) THEN 0 ELSE 1 END AS LegacyUsed
+    FROM Deduplicated A
+    CROSS APPLY OPENJSON(A.Metadata)
+    WITH
+    (
+        Version INT,
+        OriginalText NVARCHAR(MAX)
+    ) M
+    CROSS APPLY OPENJSON(A.Metadata, '$.Vehicles') J
+    CROSS APPLY OPENJSON(J.value)
+    WITH
+    (
+        Model NVARCHAR(200),
+        Trim NVARCHAR(200),
+        Year NVARCHAR(10),
+        Price NVARCHAR(100),
+        IsSale BIT, Condition NVARCHAR(30), Mileage INT, SaleStatus NVARCHAR(30), Transmission NVARCHAR(30), BlockEvidence NVARCHAR(MAX)
+    ) V
+    WHERE A.RowNum = 1
+      AND M.Version = 2
 ),
 Normalized AS
 (
