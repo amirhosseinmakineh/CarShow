@@ -254,14 +254,14 @@ internal static class ArchiveComparisonChecks
         long id = 0;
 
         async Task AddAd(string model, string trim, string year, string price, string? text = null,
-            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2)
+            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual")
         {
             var currentId = ++id;
             var metadata = JsonSerializer.Serialize(new
             {
                 Version = version,
                 OriginalText = text ?? "Ad " + currentId,
-                Vehicles = new[] { new { Model = model, Trim = trim, Year = year, Price = price, IsSale = isSale } }
+                Vehicles = new[] { new { Model = model, Trim = trim, Year = year, Price = price, IsSale = isSale, Condition = condition, Mileage = mileage, Transmission = transmission, SaleStatus = isSale ? "Available" : "Sold" } }
             });
             await using var command = sqlConnection.CreateCommand();
             command.CommandText = """
@@ -274,6 +274,11 @@ internal static class ArchiveComparisonChecks
             await command.ExecuteNonQueryAsync(ct);
         }
 
+        await AddAd("Validation used", "Trim", "2026", "3000", condition: "Used");
+        await AddAd("Validation mileage", "Trim", "2026", "3000", mileage: 500);
+        await AddAd("Validation unknown", "Trim", "2026", "3000", condition: "Unknown");
+        await AddAd("207", "Validation unknown gearbox", "2026", "3000", transmission: "Unknown");
+        await AddAd("Validation future", "Trim", "2099", "3000");
         await AddAd("دنا", "اتوماتیک", "۱۴۰۵", "۳,۹ میلیارد", "duplicate");
         await AddAd("دنا", "اتوماتیک", "۱۴۰۵", "۳,۹ میلیارد", "duplicate");
         await AddAd("دنا", "اتوماتیک", "405", "4050", messageId: 500);
@@ -362,6 +367,14 @@ internal static class ArchiveComparisonChecks
         {
             var diagnosis = await new TelegramScanService(NullLogger<TelegramScanService>.Instance, context)
                 .DiagnoseRejectionsAsync(ct);
+            var validation = JsonSerializer.SerializeToElement(diagnosis.Value).GetProperty("validationReport");
+            var reasons = validation.GetProperty("ByReason");
+            check(reasons.GetProperty("UsedVehicle").GetInt32() >= 2, "Validation excludes used and positive mileage");
+            check(reasons.GetProperty("UnknownCondition").GetInt32() == 1, "Validation quarantines unknown condition");
+            check(reasons.GetProperty("UnknownIdentity").GetInt32() == 1, "Validation quarantines unknown 207 gearbox");
+            check(reasons.GetProperty("InvalidYear").GetInt32() >= 1, "Validation rejects future year");
+            check(reasons.GetProperty("DuplicateAdvertisement").GetInt32() >= 1, "Validation reports duplicate advertisement");
+            check(validation.GetProperty("Total").GetInt32() == validation.GetProperty("Items").GetArrayLength(), "Validation report reconciles every extracted row");
             var groups = JsonSerializer.SerializeToElement(diagnosis.Value).GetProperty("Groups").EnumerateArray().ToArray();
             var appRows = groups.Select(group => Key(group.EnumerateObject().Select(property =>
                 property.Value.ValueKind == JsonValueKind.Null ? null : property.Value.ToString())));

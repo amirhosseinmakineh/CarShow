@@ -1,9 +1,9 @@
 SET NOCOUNT ON;
-DROP TABLE IF EXISTS #IdentityCandidates, #ObservedTrims, #CatalogIdentityTrims, #Eligible;
+DROP TABLE IF EXISTS #IdentityCandidates, #ObservedTrims, #CatalogIdentityTrims, #Eligible, #Validation;
 WITH Deduplicated AS
 (
     SELECT
-        Id,
+        Id, ChannelUsername, TelegramMessageId,
         Metadata,
         ROW_NUMBER() OVER
         (
@@ -16,35 +16,18 @@ WITH Deduplicated AS
 Archive AS
 (
     SELECT
-        A.Id,
+        A.Id, A.ChannelUsername, A.TelegramMessageId, TRY_CONVERT(int, J.[key]) AS VehicleIndex,
+        V.Condition, V.Mileage, V.SaleStatus, V.Transmission, V.BlockEvidence,
         V.Model,
         V.Trim,
         V.Year,
         V.Price,
         V.IsSale,
-        M.OriginalText
-    FROM Deduplicated A
-    CROSS APPLY OPENJSON(A.Metadata)
-    WITH
-    (
-        Version INT,
-        OriginalText NVARCHAR(MAX)
-    ) M
-    CROSS APPLY OPENJSON(A.Metadata, '$.Vehicles')
-    WITH
-    (
-        Model NVARCHAR(200),
-        Trim NVARCHAR(200),
-        Year NVARCHAR(10),
-        Price NVARCHAR(100),
-        IsSale BIT
-    ) V
-    WHERE A.RowNum = 1
-      AND M.Version = 2
-      AND N' ' + REPLACE(REPLACE(CONCAT(V.Model, N' ', V.Trim), NCHAR(8204), N' '), N'ي', N'ی') + N' ' NOT LIKE N'% حواله %'
+        M.OriginalText,
+        CASE WHEN N' ' + REPLACE(REPLACE(CONCAT(V.Model, N' ', V.Trim), NCHAR(8204), N' '), N'ي', N'ی') + N' ' NOT LIKE N'% حواله %'
       AND NOT ( (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) = 1
-          AND ISNULL(M.OriginalText, N'') LIKE N'%حواله%')
-      AND NOT ( (M.OriginalText IS NOT NULL) AND (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) = 1 AND EXISTS (
+          AND ISNULL(M.OriginalText, N'') LIKE N'%حواله%') THEN 0 ELSE 1 END AS LegacyNonFullSale,
+        CASE WHEN NOT ( (M.OriginalText IS NOT NULL) AND (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) = 1 AND EXISTS (
           SELECT 1 FROM (VALUES (TRANSLATE(REPLACE(REPLACE(REPLACE(M.OriginalText, NCHAR(8204), N' '), NCHAR(13), N' '), NCHAR(10), N' '), N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يك', N'01234567890123456789یک'))) T(TextValue)
           WHERE T.TextValue LIKE N'%[1-9][0-9] هزار کیلومتر%'
              OR T.TextValue LIKE N'%[1-9] هزار کیلومتر%'
@@ -52,22 +35,31 @@ Archive AS
              OR T.TextValue LIKE N'%[1-9][0-9][0-9][0-9][0-9] کیلومتر%'
              OR T.TextValue LIKE N'%کارکرد%[1-9] هزار%'
              OR T.TextValue LIKE N'%کارکرد%[1-9][0-9] هزار%'
-      ))
-),
-UniqueAds AS
-(
-    SELECT DISTINCT
-        Model,
-        Trim,
-        Year,
-        Price,
-        IsSale,
-        OriginalText
-    FROM Archive
+      )) THEN 0 ELSE 1 END AS LegacyUsed
+    FROM Deduplicated A
+    CROSS APPLY OPENJSON(A.Metadata)
+    WITH
+    (
+        Version INT,
+        OriginalText NVARCHAR(MAX)
+    ) M
+    CROSS APPLY OPENJSON(A.Metadata, '$.Vehicles') J
+    CROSS APPLY OPENJSON(J.value)
+    WITH
+    (
+        Model NVARCHAR(200),
+        Trim NVARCHAR(200),
+        Year NVARCHAR(10),
+        Price NVARCHAR(100),
+        IsSale BIT, Condition NVARCHAR(30), Mileage INT, SaleStatus NVARCHAR(30), Transmission NVARCHAR(30), BlockEvidence NVARCHAR(MAX)
+    ) V
+    WHERE A.RowNum = 1
+      AND M.Version = 2
 ),
 Normalized AS
 (
     SELECT
+        Id, ChannelUsername, TelegramMessageId, VehicleIndex, Condition, Mileage, SaleStatus, Transmission, BlockEvidence, OriginalText, IsSale, LegacyNonFullSale, LegacyUsed,
         CASE
             WHEN LEN(N.ModelName) % 2 = 1
                 AND LEFT(N.ModelName, LEN(N.ModelName) / 2) = RIGHT(N.ModelName, LEN(N.ModelName) / 2)
@@ -94,7 +86,7 @@ Normalized AS
             N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩',
             N'01234567890123456789'
         ) AS RawPrice
-    FROM UniqueAds
+    FROM Archive
     CROSS APPLY
     (
         SELECT
@@ -105,8 +97,6 @@ Normalized AS
                 N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')),
                 NCHAR(8204), N' '), NCHAR(9), N' '), N'  ', N' '), N'  ', N' ')) AS TrimName
     ) N
-    WHERE IsSale = 1
-      AND ISNULL(TRIM(Model), N'') <> N''
 ),
 PriceParts AS
 (
@@ -125,6 +115,7 @@ PriceParts AS
 Converted AS
 (
     SELECT
+        Id, ChannelUsername, TelegramMessageId, VehicleIndex, Condition, Mileage, SaleStatus, Transmission, BlockEvidence, OriginalText, IsSale, LegacyNonFullSale, LegacyUsed, RawYear, RawPrice,
         Model,
         Trim,
         CASE
@@ -164,9 +155,26 @@ Converted AS
         ) AS PriceBillion
     FROM PriceParts
 )
+SELECT *, CAST(CASE
+    WHEN ISNULL(IsSale,0) = 0 OR LegacyNonFullSale = 1 OR SaleStatus IN ('Sold','NonFullSale','Wanted') THEN 'NotAvailable'
+    WHEN Condition = 'Used' OR Mileage > 0 OR LegacyUsed = 1 THEN 'UsedVehicle'
+    WHEN ISNULL(Condition,'Unknown') <> 'Zero' THEN 'UnknownCondition'
+    WHEN ISNULL(Model,'') = '' OR (Model IN (N'207',N'پژو 207') AND ISNULL(Transmission,'Unknown') = 'Unknown') THEN 'UnknownIdentity'
+    WHEN PriceBillion IS NULL OR PriceBillion <= 0 OR PriceBillion >= 1000 THEN 'InvalidPrice'
+    WHEN Year IS NULL OR Year > YEAR(SYSUTCDATETIME()) + 1 THEN 'InvalidYear'
+    ELSE 'Eligible' END AS varchar(40)) AS Reason
+INTO #Validation FROM Converted;
+
+WITH Duplicates AS (
+    SELECT Reason, ROW_NUMBER() OVER (PARTITION BY Model, Trim, Year, PriceBillion,
+        COALESCE(NULLIF(BlockEvidence,N''),OriginalText) ORDER BY Id, VehicleIndex) AS DuplicateRank
+    FROM #Validation WHERE Reason = 'Eligible'
+)
+UPDATE Duplicates SET Reason = 'DuplicateAdvertisement' WHERE DuplicateRank > 1;
+
 SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
     CAST(Trim AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim, Year, PriceBillion INTO #Eligible
-FROM Converted WHERE Year IS NOT NULL AND PriceBillion > 0 AND PriceBillion < 1000;
+FROM #Validation WHERE Reason = 'Eligible';
 CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim) INCLUDE (PriceBillion);
 
 SELECT DISTINCT CAST(N.ModelKey AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS ModelKey,
@@ -369,3 +377,5 @@ OUTER APPLY
         = LOWER(TRANSLATE(TRIM(C.CompanyName), N'يك', N'یک'))
 ) AS Company
 ORDER BY F.TotalCount DESC, F.CleanModel, F.Trim, F.Year DESC;
+
+SELECT Id AS ArchiveId, ChannelUsername, TelegramMessageId, VehicleIndex, Model, Trim, RawYear, Year, RawPrice, PriceBillion, Condition, Mileage, SaleStatus, Transmission, Reason FROM #Validation ORDER BY Id, VehicleIndex;
