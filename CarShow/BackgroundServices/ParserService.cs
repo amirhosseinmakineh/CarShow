@@ -50,7 +50,7 @@ namespace CarShow.BackgroundServices
                 // A message-wide label such as "حواله" or "موجودی کارکرده" applies
                 // to every vehicle below it, not just the first vehicle.
                 if (sharedFacts.SaleStatus != "Available") facts.SaleStatus = sharedFacts.SaleStatus;
-                if (Regex.IsMatch(sharedHeading, @"موجودی\s*کارکرده")) facts.Condition = "Used";
+                if (Regex.IsMatch(sharedHeading, @"(?:موجودی|خودروهای)\s*کارکرده")) facts.Condition = "Used";
                 else if (facts.Condition == "Unknown" && Regex.IsMatch(sharedHeading, @"موجودی\s*صفر")) facts.Condition = "Zero";
                 if (facts.SaleStatus == "Wanted") continue;
                 var price = facts.SaleStatus == "Available" ? ExtractArchiveFullPrice(block) : null;
@@ -171,12 +171,13 @@ namespace CarShow.BackgroundServices
             text = Regex.Replace(text, @"(?<!\S)(?:روز+|رووز|روژ|فردایی|فردا|برج(?:\s+\d{1,2})?|اپکویی|طهران|تهران|قابل(?:\s+تحویل)?|مدل)(?!\S)", " ");
             text = Regex.Replace(text, @"(?<!\S)/\d{1,2}(?!\S)", " ");
             text = Regex.Replace(text, @"(?<!\S)\d+\s*دستگاه(?!\S)|(?<!\S)\d+(?:[/.,]\d{3})?\s*(?:هزار\s*کار|تا\s*کار)(?!\S)", " ");
-            return Regex.Replace(Regex.Replace(text, @"\s+", " ").Trim(), @"(?:^|\s)(?:و|با)$", "").Trim();
+            return Regex.Replace(Regex.Replace(text, @"\s+", " ").Trim(), @"(?:^|\s)(?:و|با|پشت)$", "").Trim();
         }
 
         private static bool IsStandaloneArchiveTrimLine(string line)
         {
             var clean = CleanArchiveIdentity(line);
+            if (Regex.IsMatch(clean, @"^فول\s+(?:دوربین|مانیتور|سانروف)$")) return true;
             if (Regex.IsMatch(clean, @"^(?:با|بدون|فاقد)\s+(?:مانیتور|سانروف|مولتی(?:\s*مدیا)?|رینگ|ضبط)(?:\s|$)"))
                 return Regex.IsMatch(clean, @"^(?:با|بدون|فاقد)\s+(?:مانیتور|سانروف|مولتی(?:\s*مدیا)?|رینگ|ضبط)$");
             const string token = @"(?:رینگ|تک|مخزن\s+(?:کوچک|بزرگ)|کنسول\s+وسط|اتو|اتومات(?:یک)?|دنده(?:\s*ای)?|دستی|فلز|سقف|پانا(?:وراما)?|پانوراما|هیدرولیک|برقی|tu[35]p?|ef7p?|xu7p?|v[1-4]|توربو|پلاس|تیوفایو|تیوتری|تیوتیری)";
@@ -194,8 +195,8 @@ namespace CarShow.BackgroundServices
             var mileages = new HashSet<int>();
             const string number = @"(?<n>\d{1,6}(?:[/,٬.]\d{3})?)(?!\d)[^\S\r\n]*(?<k>هزار)?";
             const string prefix = @"(?:کارکرد|آمپر|امپر)[^\S\r\n]*[:：]?[^\S\r\n]*";
-            const string suffix = @"[^\S\r\n]*(?:تا[^\S\r\n]*(?:کار(?:کرد)?|دونه|(?:پشت[^\S\r\n]*)?[\u0627\u0622]مپر)|پشت[^\S\r\n]*[\u0627\u0622]مپر|[\u0627\u0622]مپر|کار(?:کرد)?|کیلو[^\S\r\n]*متر|km)(?!\p{L})";
-            foreach (var line in text.Split('\n'))
+            const string suffix = @"[^\S\r\n]*(?:دونه[^\S\r\n]+پشت[^\S\r\n]*[\u0627\u0622]مپر|تا[^\S\r\n]*(?:کار(?:کرد)?|دونه|(?:پشت[^\S\r\n]*)?[\u0627\u0622]مپر)|پشت[^\S\r\n]*[\u0627\u0622]مپر|[\u0627\u0622]مپر|کار(?:کرد)?|کیلو[^\S\r\n]*متر|km)(?!\p{L})";
+            foreach (var line in Regex.Replace(text, @"((?:کارکرد|آمپر|امپر)[^\S\r\n]*)\n[^\S\r\n]*(?=\d{1,6}[^\S\r\n]*هزار)", "$1 ").Split('\n'))
             {
                 var explicitMatches = Regex.Matches(line, prefix + number);
                 var matches = explicitMatches.Count > 0 ? explicitMatches : Regex.Matches(line, @"(?<![\d/.,])" + number + suffix);
@@ -268,7 +269,7 @@ namespace CarShow.BackgroundServices
         {
             if (Regex.IsMatch(line, @"^(?:207|206|405|301)$")) return true;
             if (!Regex.IsMatch(line, @"^[\p{L}\d]") || !Regex.IsMatch(line, @"\p{L}")) return false;
-            if (Regex.IsMatch(line, @"^(?:موجودی|حواله|خریدارم|حریدارم|قیمت|مبلغ|مدل|سال|تولید|تحویل|پلاک|کارکرد|آمپر|امپر|برج|روز|با|بدون|فاقد|مدارک|سند|گارانتی|تماس|شماره|آدرس|تبریک|تسلیت|سلام|خریدار|معاوضه|تومان|میلیون|میلیارد|سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$)")) return false;
+            if (Regex.IsMatch(line, @"^(?:موجودی|حواله|خریدارم|حریدارم|قیمت|مبلغ|مدل|سال|تولید|تحویل|پلاک|کارکرد|آمپر|امپر|برج|روز|با|بدون|فاقد|فول|مدارک|سند|گارانتی|تماس|شماره|آدرس|تبریک|تسلیت|سلام|خریدار|معاوضه|تومان|میلیون|میلیارد|سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$)")) return false;
             if (Regex.IsMatch(line, @"^\d+(?:[/.,]\d+)*\s*(?:تومان|تومن|میلیون|میلیارد|روز|برج|آمپر|کیلومتر|هزار|تا|عدد|ب\d)")) return false;
             return Regex.IsMatch(line, @"^(?:فروش\s+)?[\p{L}\d]+(?:[\s-]+[\p{L}\d]+){0,14}(?:\s*[/.,]\d+)?(?:\s|$)")
                 && !Regex.IsMatch(line, @"https?://|@|عضویت|کانال|تخفیف|مبارک|تسلیت");
