@@ -371,7 +371,7 @@ internal static class ArchiveComparisonChecks
             var validation = JsonSerializer.SerializeToElement(diagnosis.Value).GetProperty("validationReport");
             var reasons = validation.GetProperty("ByReason");
             check(validation.GetProperty("Items").EnumerateArray().Count(x => x.GetProperty("IsUsed").GetBoolean() && x.GetProperty("Reason").GetString() == "Eligible") == 5, "Market reference includes used and positive mileage across years");
-            check(validation.GetProperty("UnconfirmedEligible").GetInt32() == 1, "Validation retains unconfirmed condition without claiming zero");
+            check(validation.GetProperty("UnconfirmedEligible").GetInt32() == 1 && validation.GetProperty("Items").EnumerateArray().All(x => !x.GetProperty("IsUsed").GetBoolean() || !x.GetProperty("ConditionUnconfirmed").GetBoolean()), "Validation retains unconfirmed condition without claiming zero and distinguishes confirmed used evidence");
             var flags = validation.GetProperty("IndependentCounts");
             check(flags.GetProperty("InvalidPrice").GetInt32() >= 1 && flags.GetProperty("InvalidYear").GetInt32() >= 2, "Independent price and year checks include used rows");
             check(validation.GetProperty("Items").EnumerateArray().Any(x => x.GetProperty("Model").GetString() == "صفر" && x.GetProperty("InvalidIdentity").GetBoolean()), "Reject zero as vehicle model");
