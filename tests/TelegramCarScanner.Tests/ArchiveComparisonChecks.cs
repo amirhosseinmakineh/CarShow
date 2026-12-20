@@ -367,6 +367,14 @@ internal static class ArchiveComparisonChecks
         {
             var diagnosis = await new TelegramScanService(NullLogger<TelegramScanService>.Instance, context)
                 .DiagnoseRejectionsAsync(ct);
+            var validation = JsonSerializer.SerializeToElement(diagnosis.Value).GetProperty("validationReport");
+            var reasons = validation.GetProperty("ByReason");
+            check(reasons.GetProperty("UsedVehicle").GetInt32() >= 2, "Validation excludes used and positive mileage");
+            check(reasons.GetProperty("UnknownCondition").GetInt32() == 1, "Validation quarantines unknown condition");
+            check(reasons.GetProperty("UnknownIdentity").GetInt32() == 1, "Validation quarantines unknown 207 gearbox");
+            check(reasons.GetProperty("InvalidYear").GetInt32() >= 1, "Validation rejects future year");
+            check(reasons.GetProperty("DuplicateAdvertisement").GetInt32() >= 1, "Validation reports duplicate advertisement");
+            check(validation.GetProperty("Total").GetInt32() == validation.GetProperty("Items").GetArrayLength(), "Validation report reconciles every extracted row");
             var groups = JsonSerializer.SerializeToElement(diagnosis.Value).GetProperty("Groups").EnumerateArray().ToArray();
             var appRows = groups.Select(group => Key(group.EnumerateObject().Select(property =>
                 property.Value.ValueKind == JsonValueKind.Null ? null : property.Value.ToString())));
