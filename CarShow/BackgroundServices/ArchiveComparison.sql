@@ -162,7 +162,7 @@ FROM Converted C
 CROSS APPLY (SELECT
     CAST(CASE WHEN ISNULL(IsSale,0) = 0 OR LegacyNonFullSale = 1 OR SaleStatus IN ('Sold','NonFullSale','Wanted') THEN 1 ELSE 0 END AS bit) AS NotAvailable,
     CAST(CASE WHEN Condition = 'Used' OR Mileage > 0 OR LegacyUsed = 1 THEN 1 ELSE 0 END AS bit) AS IsUsed,
-    CAST(CASE WHEN ISNULL(Condition,'Unknown') <> 'Zero' THEN 1 ELSE 0 END AS bit) AS ConditionUnconfirmed,
+    CAST(CASE WHEN ISNULL(Condition,'Unknown') NOT IN ('Zero','Used') AND ISNULL(Mileage,0) <= 0 AND LegacyUsed = 0 THEN 1 ELSE 0 END AS bit) AS ConditionUnconfirmed,
     CAST(CASE WHEN ISNULL(Model,'') IN (N'',N'صفر',N'خودرو',N'ماشین',N'فروش',N'قیمت',N'کارکرده') OR (Model IN (N'207',N'پژو 207') AND ISNULL(Transmission,'Unknown') = 'Unknown') THEN 1 ELSE 0 END AS bit) AS InvalidIdentity,
     CAST(CASE WHEN PriceBillion IS NULL OR PriceBillion <= 0 OR PriceBillion >= 1000 THEN 1 ELSE 0 END AS bit) AS InvalidPrice,
     CAST(CASE WHEN Year IS NULL OR Year > YEAR(SYSUTCDATETIME()) + 1 THEN 1 ELSE 0 END AS bit) AS InvalidYear
