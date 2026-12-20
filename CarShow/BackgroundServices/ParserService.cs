@@ -114,7 +114,7 @@ namespace CarShow.BackgroundServices
                 if (gearbox != "Unknown" && transmissions.Length == 1 && transmissions[0] != "Unknown"
                     && transmissions[0] != gearbox) gearbox = "Unknown";
                 return vehicle with { Model = model, Trim = trim, Transmission = gearbox,
-                    Engine = vehicle.Engine ?? (engines.Length == 1 ? engines[0] : null) };
+                    Engine = ExtractArchiveEngines(vehicle.BlockEvidence).Length > 1 ? null : vehicle.Engine ?? (engines.Length == 1 ? engines[0] : null) };
             }).ToList() };
         }
 
@@ -182,8 +182,7 @@ namespace CarShow.BackgroundServices
                 c >= '٠' && c <= '٩' ? (char)('0' + c - '٠') : c).ToArray());
             var automatic = Regex.IsMatch(text, @"(?<![\p{L}\d])(?:اتومات(?:یک)?|اتو|خودکار|cvt|dct|at)(?![\p{L}\d])");
             var manual = Regex.IsMatch(text, @"(?<!\p{L})(?:دنده\s*ای|دنده\s*دستی|دنده|دستی|mt|[56]\s*سرعته)(?!\p{L})");
-            var engines = Regex.Matches(text, @"(?<![\p{L}\d])(?:tu\s*[35]p?|ef\s*7p?|xu\s*7p?|تیو\s*(?:فایو|5|تری|تیری|3))(?![\p{L}\d])")
-                .Select(m => Regex.Replace(m.Value, @"\s+", "").Replace("تیوفایو", "TU5").Replace("تیوتری", "TU3").Replace("تیوتیری", "TU3").Replace("تیو3", "TU3").Replace("تیو5", "TU5").ToUpperInvariant()).Distinct().ToArray();
+            var engines = ExtractArchiveEngines(text);
             var mileages = new HashSet<int>();
             const string number = @"(?<n>\d{1,6}(?:[/,٬.]\d{3})?)(?!\d)[^\S\r\n]*(?<k>هزار)?";
             const string prefix = @"(?:کارکرد|آمپر|امپر)[^\S\r\n]*[:：]?[^\S\r\n]*";
@@ -209,6 +208,13 @@ namespace CarShow.BackgroundServices
                 Regex.IsMatch(text, @"خر+یدار|حریدار|خواهان|معاوضه") ? "Wanted" : "Available";
             return (automatic == manual ? "Unknown" : automatic ? "Automatic" : "Manual",
                 engines.Length == 1 ? engines[0] : null, used ? "Used" : zero ? "Zero" : "Unknown", mileage, status);
+        }
+
+        private static string[] ExtractArchiveEngines(string? evidence)
+        {
+            var text = NormalizeArchiveEvidence(evidence).ToLowerInvariant();
+            return Regex.Matches(text, @"(?<![\p{L}\d])(?:tu[ \t-]*[35](?:[ \t-]*p)?|ef[ \t-]*7(?:[ \t-]*p)?|xu[ \t-]*7(?:[ \t-]*p)?|تیو[ \t-]*(?:فایو|5|تری|تیری|3))(?![\p{L}\d])")
+                .Select(m => Regex.Replace(m.Value, @"[\s-]+", "").Replace("تیوفایو", "TU5").Replace("تیوتری", "TU3").Replace("تیوتیری", "TU3").Replace("تیو3", "TU3").Replace("تیو5", "TU5").ToUpperInvariant()).Distinct().ToArray();
         }
 
         internal static string? ExtractArchiveFullPrice(string block)
