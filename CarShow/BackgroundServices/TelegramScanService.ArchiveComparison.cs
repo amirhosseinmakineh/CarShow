@@ -26,7 +26,7 @@ public sealed partial class TelegramScanService
         return reader.ReadToEnd();
     });
 
-    private async Task<List<ArchiveComparisonResult>> ExecuteArchiveComparisonAsync(CancellationToken ct)
+    private async Task<(List<ArchiveComparisonResult> Results, List<Dictionary<string, object?>> Validation)> ExecuteArchiveComparisonAsync(CancellationToken ct)
     {
         var connectionString = _db.Database.GetConnectionString()
             ?? throw new InvalidOperationException("CarShow database connection string is missing.");
@@ -38,7 +38,7 @@ public sealed partial class TelegramScanService
         command.CommandTimeout = 120;
 
         var results = new List<ArchiveComparisonResult>();
-        await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SingleResult, ct);
+        await using var reader = await command.ExecuteReaderAsync(CommandBehavior.Default, ct);
         var companyId = reader.GetOrdinal(nameof(ArchiveComparisonResult.CompanyId));
         var companyName = reader.GetOrdinal(nameof(ArchiveComparisonResult.CompanyName));
         var catalogModelName = reader.GetOrdinal(nameof(ArchiveComparisonResult.CatalogModelName));
@@ -77,7 +77,15 @@ public sealed partial class TelegramScanService
                 Status = reader.GetString(status)
             });
         }
-        return results;
+        var validation = new List<Dictionary<string, object?>>();
+        if (!await reader.NextResultAsync(ct)) throw new InvalidOperationException("Missing validation report.");
+        while (await reader.ReadAsync(ct))
+        {
+            var row = new Dictionary<string, object?>();
+            for (var i = 0; i < reader.FieldCount; i++) row[reader.GetName(i)] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+            validation.Add(row);
+        }
+        return (results, validation);
     }
 
     public async Task<TelegramScanOutcome> ScanAsync(CancellationToken cancellationToken)
@@ -101,7 +109,7 @@ public sealed partial class TelegramScanService
     private async Task<TelegramScanOutcome> RunArchiveComparisonAsync(bool refreshCars, CancellationToken ct)
     {
         var watch = Stopwatch.StartNew();
-        var results = await ExecuteArchiveComparisonAsync(ct);
+        var (results, validation) = await ExecuteArchiveComparisonAsync(ct);
         var approved = results.Where(x => x.Status == ApprovedStatus).ToList();
         var rejected = results.Where(x => x.Status != ApprovedStatus).ToList();
         var rejectedByReason = rejected.GroupBy(x => x.Status).ToDictionary(x => x.Key, x => x.Count());
@@ -140,6 +148,7 @@ public sealed partial class TelegramScanService
 
         return new TelegramScanOutcome(200, new
         {
+            validationReport = new { Total = validation.Count, Eligible = validation.Count(x => (string?)x["Reason"] == "Eligible"), ByReason = validation.GroupBy(x => (string)x["Reason"]!).ToDictionary(g => g.Key, g => g.Count()), Items = validation },
             totalGroups = results.Count,
             approvedGroups = primaryApprovedCount,
             secondaryMergedCount = primaryApprovedCount - approved.Count,
