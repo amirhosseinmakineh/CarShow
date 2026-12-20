@@ -177,7 +177,6 @@ UPDATE Duplicates SET IsDuplicate = 1 WHERE DuplicateRank > 1;
 
 UPDATE #Validation SET Reason = CASE
     WHEN NotAvailable = 1 THEN 'NotAvailable'
-    WHEN IsUsed = 1 THEN 'UsedVehicle'
     WHEN InvalidIdentity = 1 THEN 'UnknownIdentity'
     WHEN InvalidPrice = 1 THEN 'InvalidPrice'
     WHEN InvalidYear = 1 THEN 'InvalidYear'
