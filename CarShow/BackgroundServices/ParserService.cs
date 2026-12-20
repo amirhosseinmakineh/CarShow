@@ -26,6 +26,7 @@ namespace CarShow.BackgroundServices
             var lines = NormalizeArchiveEvidence(message).Replace("\r", "").Split('\n')
                 .Select(CleanLine).Where(x => x.Length > 0).ToList();
             var starts = Enumerable.Range(0, lines.Count).Where(index => IsArchiveHeader(lines[index]) &&
+                !IsStandaloneArchiveTrimLine(lines[index]) &&
                 ((catalogModels != null && IsCatalogVehicleHeader(lines[index], catalogModels)) || FindArchiveYear(lines[index], true) != null ||
                  (index + 1 < lines.Count && FindArchiveYear(lines[index + 1], false) != null))).ToList();
             var sharedHeading = starts.Count == 0 ? "" : string.Join("\n", lines.Take(starts[0]));
