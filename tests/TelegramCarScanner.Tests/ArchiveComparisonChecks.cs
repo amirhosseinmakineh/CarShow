@@ -275,7 +275,7 @@ internal static class ArchiveComparisonChecks
         }
 
         await AddAd("Validation used", "Trim", "2026", "3000", condition: "Used");
-        await AddAd("Validation mileage", "Trim", "2026", "3000", mileage: 500);
+        await AddAd("Validation mileage", "Trim", "2025", "3000", mileage: 500);
         await AddAd("صفر", "", "2026", "3000");
         await AddAd("Validation multiple", "Trim", "2099", "bad", condition: "Used");
         await AddAd("207", "Validation unknown gearbox", "2026", "3000", transmission: "Unknown");
@@ -288,7 +288,7 @@ internal static class ArchiveComparisonChecks
         await AddAd("دنا", "اتوماتیک", "۰۴", "4100000");
         await AddAd("دنا", "اتوماتیک", "2025", "۴۱۵۰ میلیون");
         await AddAd("دنا", "اتوماتیک", "1405", "3940", "دنا ۱۲ هزار کیلومتر کارکرد");
-        await AddAd("دنا", "اتوماتیک", "1405", "2000", "دنا ۵ هزار کیلومتر کارکرد");
+        await AddAd("دنا", "اتوماتیک", "1405", "3960", "دنا ۵ هزار کیلومتر کارکرد");
         await AddAd("Used only", "Trim", "1405", "3000", "کارکرد 12000 کیلومتر");
         await AddAd("ایران خودرو دنا", "دنده", "2026", "2500");
         await AddAd("ایران خودرو دنا", "دنده", "1405", "2530");
@@ -370,7 +370,7 @@ internal static class ArchiveComparisonChecks
                 .DiagnoseRejectionsAsync(ct);
             var validation = JsonSerializer.SerializeToElement(diagnosis.Value).GetProperty("validationReport");
             var reasons = validation.GetProperty("ByReason");
-            check(reasons.GetProperty("UsedVehicle").GetInt32() >= 2, "Validation excludes used and positive mileage");
+            check(validation.GetProperty("Items").EnumerateArray().Count(x => x.GetProperty("IsUsed").GetBoolean() && x.GetProperty("Reason").GetString() == "Eligible") == 5, "Market reference includes used and positive mileage across years");
             check(validation.GetProperty("UnconfirmedEligible").GetInt32() == 1, "Validation retains unconfirmed condition without claiming zero");
             var flags = validation.GetProperty("IndependentCounts");
             check(flags.GetProperty("InvalidPrice").GetInt32() >= 1 && flags.GetProperty("InvalidYear").GetInt32() >= 2, "Independent price and year checks include used rows");
@@ -384,9 +384,9 @@ internal static class ArchiveComparisonChecks
                 property.Value.ValueKind == JsonValueKind.Null ? null : property.Value.ToString())));
             check(manualRows.Order(StringComparer.Ordinal).SequenceEqual(appRows.Order(StringComparer.Ordinal)),
                 "Application rows match direct SQL execution across all scan data columns");
-            check(groups.Length == 9 && groups.Count(group => group.GetProperty("Status").GetString() == "Approved") == 5 &&
+            check(groups.Length == 12 && groups.Count(group => group.GetProperty("Status").GetString() == "Approved") == 8 &&
                   groups.Count(group => group.GetProperty("Status").GetString() == "PriceSpreadExceeded") == 4,
-                "Five groups are approved and four wide-spread groups are rejected");
+                "Eight groups are approved and four wide-spread groups are rejected");
             var single = groups.Single(group => group.GetProperty("Model").GetString() == "single");
             check(single.GetProperty("TotalCount").GetInt32() == 1 &&
                   single.GetProperty("CompanyId").ValueKind == JsonValueKind.Null &&
@@ -408,10 +408,10 @@ internal static class ArchiveComparisonChecks
             check(deduplicated.GetProperty("CompanyName").GetString() == "ایران خودرو" &&
                   deduplicated.GetProperty("CompanyId").GetInt64() == catalogCompany.Id &&
                   deduplicated.GetProperty("Model").GetString() == "دنا" &&
-                  deduplicated.GetProperty("TotalCount").GetInt32() == 2 &&
-                  deduplicated.GetProperty("ReferencePriceBillion").GetDecimal() == 3.925m &&
-                  deduplicated.GetProperty("ReferencePriceToman").GetInt64() == 3_925_000_000L,
-                "The newest tied snapshot wins and duplicate ads across messages count once; Phase 4.1 excludes explicit used mileage even within 1.5 percent");
+                  deduplicated.GetProperty("TotalCount").GetInt32() == 4 &&
+                  deduplicated.GetProperty("ReferencePriceBillion").GetDecimal() == 3.938m &&
+                  deduplicated.GetProperty("ReferencePriceToman").GetInt64() == 3_938_000_000L,
+                "The newest tied snapshot wins and duplicate ads across messages count once; used mileage participates within 1.5 percent");
         }
         check((await ReadCarsAsync(options, ct)).SequenceEqual(before), "Diagnostics leaves cars intact");
 
@@ -449,22 +449,22 @@ internal static class ArchiveComparisonChecks
         check(concurrent.StatusCode == 409, "Overlapping final scans are prevented");
         var result = JsonSerializer.SerializeToElement((await scan).Value);
         var rejections = result.GetProperty("RejectedByReason");
-        check(result.GetProperty("activeReferenceCars").GetInt32() == 5 &&
+        check(result.GetProperty("activeReferenceCars").GetInt32() == 8 &&
               result.GetProperty("deletedCars").GetInt32() == 2 &&
-              result.GetProperty("insertedCars").GetInt32() == 4 &&
+              result.GetProperty("insertedCars").GetInt32() == 7 &&
               result.GetProperty("retainedHistoricalCars").GetInt32() == 3 &&
               rejections.GetProperty("PriceSpreadExceeded").GetInt32() == 4 && result.GetProperty("rejectedGroups").GetInt32() == 4,
             "Refresh counts actual writes, retained dependents, active references and SQL rejection statuses");
 
         var cars = await ReadCarsAsync(options, ct);
         var active = cars.Where(car => car.Approved && !car.Deleted).ToList();
-        check(active.Count == 5 && active.Select(car => car.Slug).Distinct().Count() == 5 &&
+        check(active.Count == 8 && active.Select(car => car.Slug).Distinct().Count() == 8 &&
               active.Count(car => car.Name.Contains("دنا", StringComparison.Ordinal)) == 4 &&
               active.Single(car => car.Name == "single trim").Price == 2_500_000_000m &&
               !active.Any(car => car.Name == "conflicting Trim" || car.Name == "conflicting trim"),
             "One active vehicle per approved SQL row, across manufacturing years and trims");
         check(active.Single(car => car.Id == oldYear.Id).Image == "2025.jpg" &&
-              active.Single(car => car.Price == 3_925_000_000m).Image == "2026.jpg",
+              active.Single(car => car.Price == 3_938_000_000m).Image == "2026.jpg",
             "Exact identity retains each model year's image");
         check(cars.Single(car => car.Id == catalogCar.Id).Image == catalogCar.ImageName &&
               active.Single(car => car.Name == "ایران خودرو دنا دنده").Image == catalogModel.ImageName &&
@@ -481,7 +481,7 @@ internal static class ArchiveComparisonChecks
             check(refreshed.Single(car => car.Name == "دنا").TipId is null &&
                   refreshed.Where(car => car.Name.Contains("دنا")).All(car => car.CarModelId == catalogModel.Id) &&
                   refreshed.Single(car => car.Id == oldYear.Id).TipId == existingTip.Id &&
-                  refreshed.Single(car => car.MarketPrice == 3_925_000_000m).TipId == existingTip.Id &&
+                  refreshed.Single(car => car.MarketPrice == 3_938_000_000m).TipId == existingTip.Id &&
                   refreshed.Single(car => car.Name == "single trim").Trim == "trim",
                 "Reference refresh stores a trim relation for new and retained cars and reuses existing trims");
             check(await context.CarPriceHistories.CountAsync(ct) == 2 && await context.Orders.CountAsync(ct) == 1,
@@ -495,13 +495,13 @@ internal static class ArchiveComparisonChecks
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         var empty = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
         check(empty.GetProperty("refreshSkipped").GetBoolean() &&
-              empty.GetProperty("activeReferenceCars").GetInt32() == 5 &&
+              empty.GetProperty("activeReferenceCars").GetInt32() == 8 &&
               (await ReadCarsAsync(options, ct)).SequenceEqual(afterRepeat), "Zero approved SQL groups preserve cars");
 
         // Isolated identity checks after the existing refresh regression checks.
         await ExecuteAsync(sqlConnection, "INSERT dbo.Catalog (CompanyName, CarName, TrimName, IsDelete) VALUES (N'ایران خودرو', N'207', N'اتوماتیک فلز', 0), (N'ایران خودرو', N'207', N'دنده فلز', 0);", ct);
         await AddAd("207", "اتوماتیک فلز", "2026", "4225");
-        await AddAd("207", "اتوماتیک فلز فردا کفی", "2026", "4300");
+        await AddAd("207", "اتوماتیک فلز فردا کفی", "2026", "4300", condition: "Used", mileage: 12000);
         await AddAd("207", "دنده فلز", "2026", "3000");
         await AddAd("207", "دنده فلز قابل", "2025", "3000");
         await AddAd("Archive model", "base trim", "2026", "3000");
