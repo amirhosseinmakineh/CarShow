@@ -276,7 +276,8 @@ internal static class ArchiveComparisonChecks
 
         await AddAd("Validation used", "Trim", "2026", "3000", condition: "Used");
         await AddAd("Validation mileage", "Trim", "2026", "3000", mileage: 500);
-        await AddAd("Validation unknown", "Trim", "2026", "3000", condition: "Unknown");
+        await AddAd("صفر", "", "2026", "3000");
+        await AddAd("Validation multiple", "Trim", "2099", "bad", condition: "Used");
         await AddAd("207", "Validation unknown gearbox", "2026", "3000", transmission: "Unknown");
         await AddAd("Validation future", "Trim", "2099", "3000");
         await AddAd("دنا", "اتوماتیک", "۱۴۰۵", "۳,۹ میلیارد", "duplicate");
@@ -295,7 +296,7 @@ internal static class ArchiveComparisonChecks
         await AddAd("دنا", "   ", "1405", "2530");
         await AddAd("Ignored buyer", "Trim", "2026", "4000", isSale: false);
         await AddAd("Ignored archive version", "Trim", "2026", "4000", version: 1);
-        await AddAd("Single Single", "Trim", "2026", "2500");
+        await AddAd("Single Single", "Trim", "2026", "2500", condition: "Unknown");
         await AddAd("Conflicting", "Trim", "2026", "2000");
         await AddAd("Conflicting", "Trim", "2026", "4000");
         foreach (var price in new[] { "1000", "2000", "3000", "4000" })
@@ -370,8 +371,11 @@ internal static class ArchiveComparisonChecks
             var validation = JsonSerializer.SerializeToElement(diagnosis.Value).GetProperty("validationReport");
             var reasons = validation.GetProperty("ByReason");
             check(reasons.GetProperty("UsedVehicle").GetInt32() >= 2, "Validation excludes used and positive mileage");
-            check(reasons.GetProperty("UnknownCondition").GetInt32() == 1, "Validation quarantines unknown condition");
-            check(reasons.GetProperty("UnknownIdentity").GetInt32() == 1, "Validation quarantines unknown 207 gearbox");
+            check(validation.GetProperty("UnconfirmedEligible").GetInt32() == 1, "Validation retains unconfirmed condition without claiming zero");
+            var flags = validation.GetProperty("IndependentCounts");
+            check(flags.GetProperty("InvalidPrice").GetInt32() >= 1 && flags.GetProperty("InvalidYear").GetInt32() >= 2, "Independent price and year checks include used rows");
+            check(validation.GetProperty("Items").EnumerateArray().Any(x => x.GetProperty("Model").GetString() == "صفر" && x.GetProperty("InvalidIdentity").GetBoolean()), "Reject zero as vehicle model");
+            check(reasons.GetProperty("UnknownIdentity").GetInt32() == 2, "Validation quarantines unknown 207 gearbox");
             check(reasons.GetProperty("InvalidYear").GetInt32() >= 1, "Validation rejects future year");
             check(reasons.GetProperty("DuplicateAdvertisement").GetInt32() >= 1, "Validation reports duplicate advertisement");
             check(validation.GetProperty("Total").GetInt32() == validation.GetProperty("Items").GetArrayLength(), "Validation report reconciles every extracted row");
