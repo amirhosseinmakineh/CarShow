@@ -155,22 +155,33 @@ Converted AS
         ) AS PriceBillion
     FROM PriceParts
 )
-SELECT *, CAST(CASE
-    WHEN ISNULL(IsSale,0) = 0 OR LegacyNonFullSale = 1 OR SaleStatus IN ('Sold','NonFullSale','Wanted') THEN 'NotAvailable'
-    WHEN Condition = 'Used' OR Mileage > 0 OR LegacyUsed = 1 THEN 'UsedVehicle'
-    WHEN ISNULL(Condition,'Unknown') <> 'Zero' THEN 'UnknownCondition'
-    WHEN ISNULL(Model,'') = '' OR (Model IN (N'207',N'پژو 207') AND ISNULL(Transmission,'Unknown') = 'Unknown') THEN 'UnknownIdentity'
-    WHEN PriceBillion IS NULL OR PriceBillion <= 0 OR PriceBillion >= 1000 THEN 'InvalidPrice'
-    WHEN Year IS NULL OR Year > YEAR(SYSUTCDATETIME()) + 1 THEN 'InvalidYear'
-    ELSE 'Eligible' END AS varchar(40)) AS Reason
-INTO #Validation FROM Converted;
+SELECT C.*, F.*, CAST('Eligible' AS varchar(40)) AS Reason,
+    CAST(0 AS bit) AS IsDuplicate
+INTO #Validation
+FROM Converted C
+CROSS APPLY (SELECT
+    CAST(CASE WHEN ISNULL(IsSale,0) = 0 OR LegacyNonFullSale = 1 OR SaleStatus IN ('Sold','NonFullSale','Wanted') THEN 1 ELSE 0 END AS bit) AS NotAvailable,
+    CAST(CASE WHEN Condition = 'Used' OR Mileage > 0 OR LegacyUsed = 1 THEN 1 ELSE 0 END AS bit) AS IsUsed,
+    CAST(CASE WHEN ISNULL(Condition,'Unknown') NOT IN ('Zero','Used') AND ISNULL(Mileage,0) <= 0 AND LegacyUsed = 0 THEN 1 ELSE 0 END AS bit) AS ConditionUnconfirmed,
+    CAST(CASE WHEN ISNULL(Model,'') IN (N'',N'صفر',N'خودرو',N'ماشین',N'فروش',N'قیمت',N'کارکرده') OR (Model IN (N'207',N'پژو 207') AND ISNULL(Transmission,'Unknown') = 'Unknown') THEN 1 ELSE 0 END AS bit) AS InvalidIdentity,
+    CAST(CASE WHEN PriceBillion IS NULL OR PriceBillion <= 0 OR PriceBillion >= 1000 THEN 1 ELSE 0 END AS bit) AS InvalidPrice,
+    CAST(CASE WHEN Year IS NULL OR Year > YEAR(SYSUTCDATETIME()) + 1 THEN 1 ELSE 0 END AS bit) AS InvalidYear
+) F;
 
 WITH Duplicates AS (
-    SELECT Reason, ROW_NUMBER() OVER (PARTITION BY Model, Trim, Year, PriceBillion,
-        COALESCE(NULLIF(BlockEvidence,N''),OriginalText) ORDER BY Id, VehicleIndex) AS DuplicateRank
-    FROM #Validation WHERE Reason = 'Eligible'
+    SELECT IsDuplicate, ROW_NUMBER() OVER (PARTITION BY Model, Trim, Year, PriceBillion,
+        COALESCE(NULLIF(BlockEvidence,N''),OriginalText) ORDER BY NotAvailable, IsUsed, InvalidIdentity, InvalidPrice, InvalidYear, ConditionUnconfirmed, Id, VehicleIndex) AS DuplicateRank
+    FROM #Validation WHERE NULLIF(TRIM(COALESCE(NULLIF(BlockEvidence,N''),OriginalText)),N'') IS NOT NULL
 )
-UPDATE Duplicates SET Reason = 'DuplicateAdvertisement' WHERE DuplicateRank > 1;
+UPDATE Duplicates SET IsDuplicate = 1 WHERE DuplicateRank > 1;
+
+UPDATE #Validation SET Reason = CASE
+    WHEN NotAvailable = 1 THEN 'NotAvailable'
+    WHEN InvalidIdentity = 1 THEN 'UnknownIdentity'
+    WHEN InvalidPrice = 1 THEN 'InvalidPrice'
+    WHEN InvalidYear = 1 THEN 'InvalidYear'
+    WHEN IsDuplicate = 1 THEN 'DuplicateAdvertisement'
+    ELSE 'Eligible' END;
 
 SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
     CAST(Trim AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim, Year, PriceBillion INTO #Eligible
@@ -378,4 +389,4 @@ OUTER APPLY
 ) AS Company
 ORDER BY F.TotalCount DESC, F.CleanModel, F.Trim, F.Year DESC;
 
-SELECT Id AS ArchiveId, ChannelUsername, TelegramMessageId, VehicleIndex, Model, Trim, RawYear, Year, RawPrice, PriceBillion, Condition, Mileage, SaleStatus, Transmission, Reason FROM #Validation ORDER BY Id, VehicleIndex;
+SELECT Id AS ArchiveId, ChannelUsername, TelegramMessageId, VehicleIndex, Model, Trim, RawYear, Year, RawPrice, PriceBillion, Condition, Mileage, SaleStatus, Transmission, Reason, NotAvailable, IsUsed, ConditionUnconfirmed, InvalidIdentity, InvalidPrice, InvalidYear, IsDuplicate FROM #Validation ORDER BY Id, VehicleIndex;

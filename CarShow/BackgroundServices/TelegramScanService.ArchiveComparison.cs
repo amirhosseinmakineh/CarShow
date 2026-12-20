@@ -148,7 +148,7 @@ public sealed partial class TelegramScanService
 
         return new TelegramScanOutcome(200, new
         {
-            validationReport = new { Total = validation.Count, Eligible = validation.Count(x => (string?)x["Reason"] == "Eligible"), ByReason = validation.GroupBy(x => (string)x["Reason"]!).ToDictionary(g => g.Key, g => g.Count()), Items = validation },
+            validationReport = new { Total = validation.Count, Eligible = validation.Count(x => (string?)x["Reason"] == "Eligible"), ByReason = validation.GroupBy(x => (string)x["Reason"]!).ToDictionary(g => g.Key, g => g.Count()), IndependentCounts = new[] { "NotAvailable", "IsUsed", "ConditionUnconfirmed", "InvalidIdentity", "InvalidPrice", "InvalidYear", "IsDuplicate" }.ToDictionary(key => key, key => validation.Count(x => x[key] is true)), UnconfirmedEligible = validation.Count(x => (string?)x["Reason"] == "Eligible" && x["ConditionUnconfirmed"] is true), Items = validation },
             totalGroups = results.Count,
             approvedGroups = primaryApprovedCount,
             secondaryMergedCount = primaryApprovedCount - approved.Count,
