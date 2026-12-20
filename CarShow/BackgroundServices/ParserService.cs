@@ -229,7 +229,7 @@ namespace CarShow.BackgroundServices
             // Exclude non-price lines before the existing unit-aware parser.
             var lines = NormalizeArchiveEvidence(block).Split('\n').Select(line =>
             {
-                line = Regex.Replace(line, @"^\s*پلاک\s*(?:13|14|20)\d{2}\s*(?:روز|برج\s*\d{1,2})?\s*[\p{S}\p{P}\s]+(?<price>\d{4,5})\s*[\p{S}\p{P}\s]*$", "قیمت ${price}");
+                line = Regex.Replace(line, @"^\s*پلاک\s*(?:13|14|20)\d{2}\s*(?:روز|برج\s*\d{1,2})?\s*(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}])(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}\s\uFE0F])*?(?<price>\d{4,5})(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}\s\uFE0F])*$", "قیمت ${price}");
                 line = Regex.Replace(line, @"^(?:با\s*پلاک|رینگ)\s+(?=\d{1,3}(?:/\d{3}){1,3}\s*$)", "قیمت ");
                 // Keep an explicitly labelled full price even when the seller
                 // appends "تخفیف" without a separator.
