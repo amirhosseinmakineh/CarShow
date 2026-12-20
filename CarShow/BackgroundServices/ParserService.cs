@@ -99,6 +99,8 @@ namespace CarShow.BackgroundServices
                     .OrderByDescending(x => x.Length).FirstOrDefault();
                 if (prefix != model) return vehicle;
                 var trim = CleanArchiveIdentity(name[model.Length..]);
+                while (trim.StartsWith(model + " ", StringComparison.Ordinal)) trim = trim[(model.Length + 1)..];
+                if (trim == model) trim = "";
                 trim = Regex.Replace(trim, @"(?<!\S)(?:تیو\s*(?:تری|تیری|3)|tu3)(?:\s+(?:تیو\s*(?:تری|تیری|3)|tu3))+(?!\S)", "tu3");
                 trim = Regex.Replace(trim, @"(?<!\S)(?:تیو\s*(?:فایو|5)|tu5)(?:\s+(?:تیو\s*(?:فایو|5)|tu5))+(?!\S)", "tu5");
                 var candidates = catalog.Where(x => CatalogNormalize(x.Model) == model)
@@ -114,7 +116,7 @@ namespace CarShow.BackgroundServices
                     gearbox = transmissions[0];
                 if (gearbox != "Unknown" && transmissions.Length == 1 && transmissions[0] != "Unknown"
                     && transmissions[0] != gearbox) gearbox = "Unknown";
-                return vehicle with { Model = model, Trim = trim, Transmission = gearbox,
+                return vehicle with { Model = model, Trim = trim, DisplayName = string.Join(" ", new[] { model, trim }.Where(x => x.Length > 0)), Transmission = gearbox,
                     Engine = ExtractArchiveEngines(vehicle.BlockEvidence).Length > 1 ? null : vehicle.Engine ?? (engines.Length == 1 ? engines[0] : null) };
             }).ToList() };
         }
@@ -145,7 +147,8 @@ namespace CarShow.BackgroundServices
             text = Regex.Replace(text, @"(?:مدل|سال ساخت|سال تولید)(?=\d)", "$0 ");
             text = Regex.Replace(text, @"(?<!\d)(207|206)(?=\p{L})", "$1 ");
             text = Regex.Replace(text, @"(?<=پانا)(?=اتومات(?:یک)?|اتو(?!\p{L}))", " ");
-            text = Regex.Replace(text, @"(?<=\p{L})(?=v[1-4](?![\p{L}\d]))", " ");
+            text = Regex.Replace(text, @"(?<=\p{L})(?=v[1-4](?![a-z0-9]))", " ");
+            text = Regex.Replace(text, @"(?<=\p{L})(?=[sl][78](?![a-z0-9]))", " ");
             text = Regex.Replace(text, @"(?<=\d)(?=روز|برج)", " ");
             // Formatting such as "3/390 /000" is one full asking price.
             text = Regex.Replace(text, @"(?<=\d)[^\S\r\n]*/[^\S\r\n]*(?=\d{3}(?!\d))", "/");
@@ -158,6 +161,8 @@ namespace CarShow.BackgroundServices
             // discards the slash and turns them into stray trim digits.
             var normalized = Regex.Replace(NormalizeArchiveEvidence(value), @"(?<!\S)/\d{1,2}(?!\S)", " ");
             var text = CatalogNormalize(normalized);
+            text = Regex.Replace(text, @"^ایکس\s*33\s+x33(?=\s|$)", "ایکس 33");
+            text = Regex.Replace(text, @"^(207|206|405|301|اریسان|ریرا)(?:\s+\1)+(?=\s|$)", "$1");
             text = Regex.Replace(text, @"^207(?=\p{L})", "207 ");
             text = Regex.Replace(text, @"\s+(?:سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$).*$", "");
             text = Regex.Replace(text, @"(?<!\S)(?:روز\s*(?:تهران|طهران|اصفهان)|روزتهران|روزاصفهان)(?!\S)", " ");
@@ -202,7 +207,7 @@ namespace CarShow.BackgroundServices
                 }
             }
             int? mileage = mileages.Count == 1 ? mileages.Single() : null;
-            var used = mileages.Any(n => n > 0) || Regex.IsMatch(text, @"کارکرده|دست\s*دوم");
+            var used = mileages.Any(n => n > 0) || Regex.IsMatch(text, @"کارکرده|دست\s*دوم|(?:مشابه|در\s*حد)\s*صفر");
             var zero = !Regex.IsMatch(text, @"(?:مشابه|به\s*روی[تیت]|در\s*حد)\s*صفر") && Regex.IsMatch(text, @"(?<!\p{L})(?:صفر(?:\s*کیلومتر)?|خشک)(?!\p{L})") || mileage == 0;
             var status = Regex.IsMatch(text, @"فروخته\s*شد|تمام\s*[❌✖]|تمام\s*برکت|تمام\s+تهران\s*[❌✖]|تمام\s*شد|فروش\s*تمام\s*شد|اتمام\s*موجودی|(?:^|\n)\s*تمام\s*(?:$|\n)") ? "Sold" :
                 Regex.IsMatch(text, @"حواله|پیش\s*فروش|پیش\s*پرداخت|اقساط|بیعانه|قسطی|ودیعه|ثبت\s*نام") ? "NonFullSale" :
@@ -224,6 +229,7 @@ namespace CarShow.BackgroundServices
             // Exclude non-price lines before the existing unit-aware parser.
             var lines = NormalizeArchiveEvidence(block).Split('\n').Select(line =>
             {
+                line = Regex.Replace(line, @"^\s*پلاک\s*(?:13|14|20)\d{2}\s*(?:روز|برج\s*\d{1,2})?\s*[\p{S}\p{P}\s]+(?<price>\d{4,5})\s*[\p{S}\p{P}\s]*$", "قیمت ${price}");
                 line = Regex.Replace(line, @"^(?:با\s*پلاک|رینگ)\s+(?=\d{1,3}(?:/\d{3}){1,3}\s*$)", "قیمت ");
                 // Keep an explicitly labelled full price even when the seller
                 // appends "تخفیف" without a separator.
