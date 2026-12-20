@@ -22,6 +22,7 @@ namespace CarShow.BackgroundServices
         internal static ArchivePayload ExtractArchive(string message, IReadOnlyCollection<string>? catalogModels = null)
         {
             var vehicles = new List<ArchivedVehicle>();
+            if (Regex.IsMatch(message, @"\bpinned\s+[«“]", RegexOptions.IgnoreCase)) return new ArchivePayload(0, message, vehicles);
             var lines = NormalizeArchiveEvidence(message).Replace("\r", "").Split('\n')
                 .Select(CleanLine).Where(x => x.Length > 0).ToList();
             var starts = Enumerable.Range(0, lines.Count).Where(index => IsArchiveHeader(lines[index]) &&
@@ -68,6 +69,7 @@ namespace CarShow.BackgroundServices
                 if (catalogModels != null)
                 {
                     var normalized = CleanArchiveIdentity(name);
+                    normalized = Regex.Replace(normalized, @"^ایکس\s*33\s+x33(?=\s|$)", "ایکس 33");
                     var matched = ResolveCatalogModel(normalized, catalogModels);
                     if (matched != null && normalized.StartsWith(matched + " ", StringComparison.Ordinal))
                         identity = (matched, CleanArchiveIdentity(normalized[(matched.Length + 1)..]));
@@ -138,7 +140,7 @@ namespace CarShow.BackgroundServices
 
         internal static string NormalizeArchiveEvidence(string? value)
         {
-            var text = NormalizeText(value);
+            var text = Regex.Replace(NormalizeText(value), @"[\u200E\u200F\u202A-\u202E\u2066-\u2069]", "");
             text = Regex.Replace(text, @"(?:مدل|سال ساخت|سال تولید)(?=\d)", "$0 ");
             text = Regex.Replace(text, @"(?<!\d)(207|206)(?=\p{L})", "$1 ");
             text = Regex.Replace(text, @"(?<=پانا)(?=اتومات(?:یک)?|اتو(?!\p{L}))", " ");
@@ -169,7 +171,7 @@ namespace CarShow.BackgroundServices
             var clean = CleanArchiveIdentity(line);
             if (Regex.IsMatch(clean, @"^(?:با|بدون|فاقد)\s+(?:مانیتور|سانروف|مولتی\s*مدیا|رینگ)(?:\s|$)"))
                 return Regex.IsMatch(clean, @"^(?:با|بدون|فاقد)\s+(?:مانیتور|سانروف|مولتی\s*مدیا|رینگ)$");
-            const string token = @"(?:اتو|اتومات(?:یک)?|دنده(?:\s*ای)?|دستی|فلز|سقف|پانا(?:وراما)?|پانوراما|هیدرولیک|برقی|tu[35]p?|ef7p?|xu7p?|v[1-4]|توربو|پلاس|تیوفایو|تیوتری|تیوتیری)";
+            const string token = @"(?:رینگ|تک|مخزن\s+(?:کوچک|بزرگ)|کنسول\s+وسط|اتو|اتومات(?:یک)?|دنده(?:\s*ای)?|دستی|فلز|سقف|پانا(?:وراما)?|پانوراما|هیدرولیک|برقی|tu[35]p?|ef7p?|xu7p?|v[1-4]|توربو|پلاس|تیوفایو|تیوتری|تیوتیری)";
             return Regex.IsMatch(clean, "^(?:" + token + ")(?:\\s+" + token + ")*$", RegexOptions.IgnoreCase);
         }
 
@@ -183,21 +185,28 @@ namespace CarShow.BackgroundServices
             var engines = Regex.Matches(text, @"(?<![\p{L}\d])(?:tu\s*[35]p?|ef\s*7p?|xu\s*7p?|تیو\s*(?:فایو|5|تری|تیری|3))(?![\p{L}\d])")
                 .Select(m => Regex.Replace(m.Value, @"\s+", "").Replace("تیوفایو", "TU5").Replace("تیوتری", "TU3").Replace("تیوتیری", "TU3").Replace("تیو3", "TU3").Replace("تیو5", "TU5").ToUpperInvariant()).Distinct().ToArray();
             var mileages = new HashSet<int>();
+            const string number = @"(?<n>\d{1,6}(?:[/,٬.]\d{3})?)(?!\d)[^\S\r\n]*(?<k>هزار)?";
+            const string prefix = @"(?:کارکرد|آمپر|امپر)[^\S\r\n]*[:：]?[^\S\r\n]*";
+            const string suffix = @"[^\S\r\n]*(?:تا[^\S\r\n]*(?:کار(?:کرد)?|دونه|(?:پشت[^\S\r\n]*)?[\u0627\u0622]مپر)|پشت[^\S\r\n]*[\u0627\u0622]مپر|[\u0627\u0622]مپر|کار(?:کرد)?|کیلو[^\S\r\n]*متر|km)(?!\p{L})";
             foreach (var line in text.Split('\n'))
-            foreach (Match m in Regex.Matches(line, @"(?:کارکرد|آمپر|امپر)[^\S\r\n]*[:：]?[^\S\r\n]*(?<n>\d{1,6}(?:[/,٬.]\d{3})?)[^\S\r\n]*(?<k>هزار)?(?!\d)|(?<![\d/.,])(?<n>\d{1,6}(?:[/,٬.]\d{3})?)[^\S\r\n]*(?<k>هزار)?[^\S\r\n]*(?:تا[^\S\r\n]*(?:کار(?:کرد)?|دونه|(?:پشت[^\S\r\n]*)?[\u0627\u0622]مپر)|پشت[^\S\r\n]*[\u0627\u0622]مپر|[\u0627\u0622]مپر|کار(?:کرد)?|کیلو[^\S\r\n]*متر|km)(?!\p{L})"))
             {
-                if (int.TryParse(Regex.Replace(m.Groups["n"].Value, @"[/,٬.]", ""), out var n))
+                var explicitMatches = Regex.Matches(line, prefix + number);
+                var matches = explicitMatches.Count > 0 ? explicitMatches : Regex.Matches(line, @"(?<![\d/.,])" + number + suffix);
+                foreach (Match m in matches)
+                {
+                    if (int.TryParse(Regex.Replace(m.Groups["n"].Value, @"[/,٬.]", ""), out var n))
                     {
-                    var distance = (long)n * (m.Groups["k"].Success ? 1000 : 1);
-                    if (distance <= int.MaxValue) mileages.Add((int)distance);
+                        var distance = (long)n * (m.Groups["k"].Success ? 1000 : 1);
+                        if (distance <= int.MaxValue) mileages.Add((int)distance);
+                    }
                 }
             }
             int? mileage = mileages.Count == 1 ? mileages.Single() : null;
             var used = mileages.Any(n => n > 0) || Regex.IsMatch(text, @"کارکرده|دست\s*دوم");
             var zero = !Regex.IsMatch(text, @"(?:مشابه|به\s*روی[تیت]|در\s*حد)\s*صفر") && Regex.IsMatch(text, @"(?<!\p{L})(?:صفر(?:\s*کیلومتر)?|خشک)(?!\p{L})") || mileage == 0;
-            var status = Regex.IsMatch(text, @"فروخته\s*شد|تمام\s*[❌✖]|تمام\s*برکت|تمام\s*شد|فروش\s*تمام\s*شد|اتمام\s*موجودی|(?:^|\n)\s*تمام\s*(?:$|\n)") ? "Sold" :
+            var status = Regex.IsMatch(text, @"فروخته\s*شد|تمام\s*[❌✖]|تمام\s*برکت|تمام\s+تهران\s*[❌✖]|تمام\s*شد|فروش\s*تمام\s*شد|اتمام\s*موجودی|(?:^|\n)\s*تمام\s*(?:$|\n)") ? "Sold" :
                 Regex.IsMatch(text, @"حواله|پیش\s*فروش|پیش\s*پرداخت|اقساط|بیعانه|قسطی|ودیعه|ثبت\s*نام") ? "NonFullSale" :
-                Regex.IsMatch(text, @"خریدار|خواهان|معاوضه") ? "Wanted" : "Available";
+                Regex.IsMatch(text, @"خر+یدار|حریدار|خواهان|معاوضه") ? "Wanted" : "Available";
             return (automatic == manual ? "Unknown" : automatic ? "Automatic" : "Manual",
                 engines.Length == 1 ? engines[0] : null, used ? "Used" : zero ? "Zero" : "Unknown", mileage, status);
         }
