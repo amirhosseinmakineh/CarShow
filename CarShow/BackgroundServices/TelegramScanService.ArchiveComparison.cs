@@ -155,6 +155,7 @@ public sealed partial class TelegramScanService
             secondaryDecisions = secondary.Decisions,
             referenceEvidence = new { SingleSample = approved.Count(x => x.ValidCount == 1), MultipleSamples = approved.Count(x => x.ValidCount > 1), MissingCompany = approved.Count(x => !x.CompanyId.HasValue) },
             suspiciousPriceCandidates = FindRepeatedRejectedPrices(rejected),
+            repeatedAdvertisementPrices = FindRepeatedAdvertisementPrices(validation),
             rejectedGroups = rejected.Count,
             deletedCars = refresh.Deleted,
             insertedCars = refresh.Inserted,
@@ -198,6 +199,13 @@ public sealed partial class TelegramScanService
 
     public sealed record SecondaryDecision(string Identity, int InputCount, string Status, string Reason,
         IReadOnlyList<ArchiveComparisonResult> Inputs, IReadOnlyList<ArchiveComparisonResult> Outputs, decimal? SpreadPercent);
+    public static object[] FindRepeatedAdvertisementPrices(IEnumerable<Dictionary<string, object?>> rows) =>
+        rows.Where(x => x["Reason"] as string == "Eligible" && x["PriceBillion"] is decimal p && p > 0)
+            .GroupBy(x => (decimal)x["PriceBillion"]!)
+            .Where(g => g.Select(x => x["Model"] as string).Distinct(StringComparer.Ordinal).Count() >= 3)
+            .OrderByDescending(g => g.Count()).ThenBy(g => g.Key)
+            .Select(g => (object)new { PriceBillion = g.Key, Reason = "RepeatedPriceAcrossModels", Count = g.Count(), Items = g.ToArray() }).ToArray();
+
     public static object[] FindRepeatedRejectedPrices(IEnumerable<ArchiveComparisonResult> rows) =>
         rows.Where(x => x.Status == "PriceSpreadExceeded")
             .SelectMany(x => new[] { x.MinPriceBillion, x.MaxPriceBillion }.Distinct()
