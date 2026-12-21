@@ -68,6 +68,20 @@ System.Text.Json.JsonElement ExtractArchive(string message)
     return System.Text.Json.JsonSerializer.SerializeToElement(payload);
 }
 Check(ExtractArchive("تسلیت و تشکر").GetProperty("Vehicles").GetArrayLength() == 0, "Unrelated archive message ignored");
+foreach (var (raw, expected) in new (string, string?)[] {
+    ("02177679903", null), ("۰۲۱۷۷۶۷۹۹۰۳", null),
+    ("021-77679903", null), ("021 7767 9903", null),
+    ("0912 486 9124", null), ("+98 912 486 9124", null),
+    ("0098 21 77679903", null), ("قیمت 02177679903", null),
+    ("قیمت 4200\n02177679903", "4200"),
+    ("قیمت 4200000000", "4200"),
+    ("قیمت 4/200/000", "4200"),
+    ("کارکرد 23000\n02177679903", null)
+})
+{
+    var v = ExtractArchive("دنا سفید مدل 1405\n" + raw).GetProperty("Vehicles")[0];
+    Check(v.GetProperty("Price").GetString() == expected, "Contact price evidence: " + raw);
+}
 var extractedVehicle = ExtractArchive("دنا پلاس توربو سفید 405 برج 7\n4380").GetProperty("Vehicles")[0];
 Check(extractedVehicle.GetProperty("CarId").ValueKind == System.Text.Json.JsonValueKind.Null && extractedVehicle.GetProperty("Year").GetString() == "2026", "Archive independent of catalog");
 Check(ExtractArchive("خریدار دنا پلاس توربو سفید 405 برج 7\n4380").GetProperty("Vehicles").GetArrayLength() == 0, "Buyer ignored");
