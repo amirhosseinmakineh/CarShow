@@ -18,6 +18,20 @@ internal static class ArchiveComparisonChecks
         var usedFacts = ParserService.ExtractArchiveFacts("207 اتومات TU5\n۳۷ تا کار");
         check(usedFacts.Transmission == "Automatic" && usedFacts.Engine == "TU5" && usedFacts.Condition == "Used" && usedFacts.Mileage == 37, "Archive facts: explicit gearbox engine and mileage");
         check(ParserService.ExtractArchiveFacts("دیگنیتی\nکارکرد ۵/۰۰۰").Mileage == 5000, "Archive facts: grouped mileage");
+        check(ParserService.CleanArchiveIdentity("دنا اپشنال به رویت") == "دنا اپشنال",
+            "Phase 21: seller viewing text is not part of car trim");
+        check(ParserService.CleanArchiveIdentity("تارا v4 به رؤیت صفر قابل تحویل") == "تارا v4",
+            "Phase 21: viewing and delivery marketing does not split Tara variants");
+        check(ParserService.ExtractArchiveFacts("تارا v4 مدل 1405 به رویت صفر").Condition == "Used",
+            "Phase 21: used condition is retained before name cleanup");
+        check(TelegramScanService.CleanPublicLabel("تارا v4 به رویت تحویل فوری") == "تارا v4",
+            "Phase 21: public card strips viewing and delivery words");
+        check(TelegramScanService.CanonicalReferenceIdentity("تارا", "v4 به رویت", 2026) ==
+              TelegramScanService.CanonicalReferenceIdentity("تارا", "v4", 2026),
+            "Phase 21: viewing noise does not create duplicate reference identity");
+        check(TelegramScanService.CanonicalReferenceIdentity("تارا", "v4 اتوماتیک", 2026) !=
+              TelegramScanService.CanonicalReferenceIdentity("تارا", "v4 دنده", 2026),
+            "Phase 21: proven automatic and manual Tara identities remain distinct");
         check(ParserService.ExtractArchiveFacts("207 پانا").Transmission == "Unknown", "Archive facts: no inferred gearbox");
         check(ParserService.ExtractArchiveFacts("تارا\nتمام❌برکت").SaleStatus == "Sold", "Archive facts: sold");
         check(ParserService.ExtractArchiveFacts("تارا حواله").SaleStatus == "NonFullSale", "Archive facts: allocation");
@@ -193,7 +207,8 @@ internal static class ArchiveComparisonChecks
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { MaxPriceBillion=4.08m } }).Rows.Count == 2, "Phase 3: full sample spread protected");
         var audit = TelegramScanService.ConsolidateReferenceGroups(new[] { a,b }).Decisions.Single();
         check(audit.Inputs.Count == 2 && audit.Outputs.Single() == b && audit.SpreadPercent == 1m, "Phase 3 audit: input output and spread");
-        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a with { CompanyId=null },b with { CompanyId=null } }).Decisions.Single().Reason == "MissingCompanyId", "Phase 3 audit: missing company");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a with { CompanyId=null },b with { CompanyId=null } }).Rows.Count == 1,
+            "Phase 21: absent catalog company ID cannot duplicate same technical identity");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { ValidCount=0 } }).Decisions.Single().Reason == "InvalidPriceEvidence", "Phase 3 audit: invalid evidence");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { MaxPriceBillion=4.08m } }).Decisions.Single().Reason == "PriceSpreadExceeded", "Phase 3 audit: price conflict");
         var extremes = new[] { a,b,Sample("Other","",5m) }.Select((x,i) => x with { Model="Model"+i, Status="PriceSpreadExceeded", MinPriceBillion=2.178m }).ToArray();
@@ -204,6 +219,8 @@ internal static class ArchiveComparisonChecks
             "Archive SQL includes catalog lookup and cleaned model");
         check(sql.Contains("Proof.PriceEvidenceMissing = 1") && sql.Contains("FROM #Validation WHERE Reason = 'Eligible'"),
             "SQL excludes prices without their own vehicle evidence before grouping");
+        check(sql.Contains("WHEN Transmission = 'Automatic'") && sql.Contains("WHEN Transmission = 'Manual'"),
+            "Phase 21 SQL: technical gearbox evidence is retained during grouping");
 
         var server = Environment.GetEnvironmentVariable("CARSHOW_TEST_SQL_SERVER");
         if (string.IsNullOrWhiteSpace(server))
@@ -271,14 +288,14 @@ internal static class ArchiveComparisonChecks
         long id = 0;
 
         async Task AddAd(string model, string trim, string year, string price, string? text = null,
-            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual", bool priceEvidence = true)
+            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual", bool priceEvidence = true, string? blockEvidence = null)
         {
             var currentId = ++id;
             var metadata = JsonSerializer.Serialize(new
             {
                 Version = version,
                 OriginalText = (text ?? "Ad " + currentId) + (priceEvidence ? "\nقیمت " + price : ""),
-                Vehicles = new[] { new { Model = model, Trim = trim, Year = year, Price = price, IsSale = isSale, Condition = condition, Mileage = mileage, Transmission = transmission, SaleStatus = isSale ? "Available" : "Sold" } }
+                Vehicles = new[] { new { Model = model, Trim = trim, Year = year, Price = price, IsSale = isSale, Condition = condition, Mileage = mileage, Transmission = transmission, BlockEvidence = blockEvidence, SaleStatus = isSale ? "Available" : "Sold" } }
             });
             await using var command = sqlConnection.CreateCommand();
             command.CommandText = """
@@ -576,6 +593,33 @@ internal static class ArchiveComparisonChecks
                                     evidenceReader.GetBoolean(evidenceReader.GetOrdinal("PriceEvidenceMissing"));
             }
             check(rejectedPhone, "SQL: historical mobile number price rejected before eligibility");
+        }
+        // Phase 21: same Tara V4 / same model year / proven same gearbox must
+        // form one price reference (4.150B and 4.160B differ by < 1.5%).
+        // A proven manual or an unknown gearbox must never be guessed as auto.
+        await AddAd("تارا", "v4", "2026", "4150", transmission: "Automatic", blockEvidence: "تارا v4 اتومات\\nقیمت 4150");
+        await AddAd("تارا", "v4", "2026", "4160", transmission: "Automatic", blockEvidence: "تارا v4 اتومات\\nقیمت 4160");
+        await AddAd("تارا", "v4", "2026", "4190", transmission: "Manual", blockEvidence: "تارا v4 دنده\\nقیمت 4190");
+        await AddAd("تارا", "v4", "2026", "4200", transmission: "Unknown", blockEvidence: "تارا v4\\nقیمت 4200");
+        await using (var gearboxCommand = sqlConnection.CreateCommand())
+        {
+            gearboxCommand.CommandText = sql;
+            await using var gearboxReader = await gearboxCommand.ExecuteReaderAsync(ct);
+            var variants = new List<(string Trim, int Count, decimal? Price)>();
+            while (await gearboxReader.ReadAsync(ct))
+            {
+                if (gearboxReader.GetString(gearboxReader.GetOrdinal("Model")) != "تارا") continue;
+                variants.Add((
+                    gearboxReader.GetString(gearboxReader.GetOrdinal("Trim")),
+                    gearboxReader.GetInt32(gearboxReader.GetOrdinal("TotalCount")),
+                    gearboxReader.IsDBNull(gearboxReader.GetOrdinal("ReferencePriceBillion")) ? null :
+                        gearboxReader.GetDecimal(gearboxReader.GetOrdinal("ReferencePriceBillion"))));
+            }
+            check(variants.Count == 3 &&
+                variants.Any(x => x.Trim == "v4 اتوماتیک" && x.Count == 2 && x.Price == 4.155m) &&
+                variants.Any(x => x.Trim == "v4 دنده" && x.Count == 1 && x.Price == 4.190m) &&
+                variants.Any(x => x.Trim == "v4" && x.Count == 1 && x.Price == 4.200m),
+                "Phase 21 SQL: Tara automatic grouped; manual and unknown separated");
         }
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         await ExecuteAsync(sqlConnection, "DROP TABLE dbo.TelegramRawArchiveSnapshots;", ct);

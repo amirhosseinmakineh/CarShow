@@ -206,8 +206,37 @@ UPDATE #Validation SET Reason = CASE
     WHEN IsDuplicate = 1 THEN 'DuplicateAdvertisement'
     ELSE 'Eligible' END;
 
+-- Keep proven gearbox evidence in the identity before aggregation. An unknown
+-- gearbox is never inferred from a trim code (e.g. V4). Never mix manual
+-- and automatic advertisements in the same price reference.
 SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
-    CAST(Trim AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim, Year, PriceBillion INTO #Eligible
+    CAST(TRIM(CASE
+        WHEN Transmission = 'Automatic'
+            AND (LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%اتومات%'
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%cvt%'
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%dct%')
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتومات%'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دنده%'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دستی %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% mt %'
+            THEN CONCAT(Trim, N' اتوماتیک')
+        WHEN Transmission = 'Manual'
+            AND (LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%دنده%'
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%دستی%'
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%mt%')
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دنده%'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دستی %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% mt %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتومات%'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
+            THEN CONCAT(Trim, N' دنده')
+        ELSE Trim END) AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim,
+    Year, PriceBillion INTO #Eligible
 FROM #Validation WHERE Reason = 'Eligible';
 CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim) INCLUDE (PriceBillion);
 

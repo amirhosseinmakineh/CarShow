@@ -167,6 +167,9 @@ namespace CarShow.BackgroundServices
             text = Regex.Replace(text, @"^(207|206|405|301|اریسان|ریرا)(?:\s+\1)+(?=\s|$)", "$1");
             text = Regex.Replace(text, @"^207(?=\p{L})", "207 ");
             text = Regex.Replace(text, @"\s+(?:سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$).*$", "");
+            // Seller presentation and delivery wording must never be treated as trim
+            // identity. Condition is still read from the original vehicle block.
+            text = Regex.Replace(text, @"(?<!\S)(?:به\s*ر[وؤ]یت(?:\s*صفر)?|ر[وؤ]یت|به\s*روی[تیت](?:\s*صفر)?|در\s*حد\s*صفر|مشابه\s*صفر|سند\s*آماده|آماده\s*تحویل|تحویل\s*فوری|قابل\s*تحویل|با\s*کفی)(?!\S)", " ");
             text = Regex.Replace(text, @"(?<!\S)(?:روز\s*(?:تهران|طهران|اصفهان)|روزتهران|روزاصفهان)(?!\S)", " ");
             text = Regex.Replace(text, @"(?<!\S)(?:روز+|رووز|روژ|فردایی|فردا|برج(?:\s+\d{1,2})?|اپکویی|طهران|تهران|قابل(?:\s+تحویل)?|مدل)(?!\S)", " ");
             text = Regex.Replace(text, @"(?<!\S)/\d{1,2}(?!\S)", " ");
