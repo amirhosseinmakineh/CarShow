@@ -177,7 +177,7 @@ CROSS APPLY
         WHEN (C.PriceBillion * 1000 = FLOOR(C.PriceBillion * 1000)
               AND CHARINDEX(CONVERT(NVARCHAR(30), TRY_CONVERT(BIGINT, C.PriceBillion * 1000)), P.EvidenceCompact) > 0)
           OR ((C.RawPrice LIKE N'%میلیارد' OR C.RawPrice LIKE N'%میلیون')
-              AND CHARINDEX(REPLACE(REPLACE(REPLACE(C.RawPrice, N' ', N''), N'/', N''), N'.', N''),
+              AND CHARINDEX(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(C.RawPrice, N' ', N''), N'/', N''), N'.', N''), N',', N''), N'٬', N''),
                   P.EvidenceCompact) > 0)
         THEN 0 ELSE 1 END AS bit) AS PriceEvidenceMissing
 ) Proof
