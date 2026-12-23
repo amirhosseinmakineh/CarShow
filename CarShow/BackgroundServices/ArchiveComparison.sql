@@ -212,6 +212,9 @@ UPDATE #Validation SET Reason = CASE
 SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
     CAST(TRIM(CASE
         WHEN Transmission = 'Automatic'
+            AND (LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%اتومات%'
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%cvt%'
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%dct%')
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتومات%'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
@@ -221,6 +224,9 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% mt %'
             THEN CONCAT(Trim, N' اتوماتیک')
         WHEN Transmission = 'Manual'
+            AND (LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%دنده%'
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%دستی%'
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%mt%')
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دنده%'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دستی %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% mt %'
