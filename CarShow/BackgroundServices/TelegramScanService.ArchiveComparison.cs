@@ -228,7 +228,10 @@ public sealed partial class TelegramScanService
             var min = items.Min(x => x.MinPriceBillion);
             var max = items.Max(x => x.MaxPriceBillion);
             decimal? spread = min is > 0 && max.HasValue ? (max.Value / min.Value - 1m) * 100m : null;
-            var reason = !group.Key.CompanyId.HasValue ? "MissingCompanyId" : !valid ? "InvalidPriceEvidence" :
+            // A missing catalog company ID must not create two public cards
+            // for the same proven technical identity and model year.
+            // Different known companies remain in separate groups above.
+            var reason = !valid ? "InvalidPriceEvidence" :
                 max >= min * 1.015m ? "PriceSpreadExceeded" : null;
             if (reason != null)
             {
@@ -524,7 +527,10 @@ public sealed partial class TelegramScanService
             if (lastTechnical < 0) continue;
             foreach (var token in tokens.Skip(lastTechnical + 1))
             {
-                if (protectedTokens.Contains(token) || token.Any(char.IsDigit)) continue;
+                if (protectedTokens.Contains(token) || token.Any(char.IsDigit) ||
+                    System.Text.RegularExpressions.Regex.IsMatch(token,
+                        @"^(?:اتومات(?:یک)?|اتو|دنده|دستی|cvt|dct|mt|at|توربو|پانا(?:وراما)?|سقف|فلز)$"))
+                    continue;
                 if (!evidence.TryGetValue(token, out var models))
                     evidence[token] = models = new(StringComparer.Ordinal);
                 models.Add(model);
@@ -548,6 +554,12 @@ public sealed partial class TelegramScanService
         if (candidates.Any(x => x.StartsWith(best + " ", StringComparison.Ordinal)
             && !key.StartsWith(x + " ", StringComparison.Ordinal) && key != x))
             return trim;
+        // Catalog matching must not hide a distinct gearbox or technical
+        // feature just because a shorter trim happens to be in the catalog.
+        var tail = key[(best.Length + 1)..];
+        if (System.Text.RegularExpressions.Regex.IsMatch(tail,
+            @"(?<!\S)(?:اتومات(?:یک)?|اتو|دنده(?:\s*ای)?|دستی|cvt|dct|mt|at|tu[35]p?|ef7p?|xu7p?|v[1-4]|پانا(?:وراما)?|سقف|توربو)(?!\S)"))
+            return trim;
         return best;
     }
 
@@ -564,7 +576,7 @@ public sealed partial class TelegramScanService
             else b.Append(rune.ToString());
         }
         var text = DisplayKey(b.ToString());
-        text = System.Text.RegularExpressions.Regex.Replace(text, @"(?<!\S)(?:برج(?:\s*\d{1,2})?|فردایی|رو+ز)(?!\S)", " ");
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"(?<!\S)(?:برج(?:\s*\d{1,2})?|فردایی|رو+ز|به\s*ر[وؤ]یت(?:\s*صفر)?|ر[وؤ]یت|به\s*روی[تیت](?:\s*صفر)?|تحویل\s+فوری|قابل\s+تحویل|آماده\s+تحویل|سند\s+آماده|با\s+کفی)(?!\S)", " ");
         return System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
     }
 
@@ -593,7 +605,7 @@ public sealed partial class TelegramScanService
     {
         var text = DisplayKey(value);
         text = System.Text.RegularExpressions.Regex.Replace(text,
-            @"(?<!\S)(?:تکمیل\s+وجه(?:\s+شده)?|قابل(?:\s+تحویل)?|افشار|کفی|عصر\s+گل\s*ها|برج(?:\s*\d{1,2})?|فردایی)(?!\S)", " ");
+            @"(?<!\S)(?:تکمیل\s+وجه(?:\s+شده)?|قابل(?:\s+تحویل)?|تحویل\s+فوری|آماده\s+تحویل|سند\s+آماده|به\s*ر[وؤ]یت(?:\s*صفر)?|ر[وؤ]یت|به\s*روی[تیت](?:\s*صفر)?|افشار|کفی|عصر\s+گل\s*ها|برج(?:\s*\d{1,2})?|فردایی)(?!\S)", " ");
         text = System.Text.RegularExpressions.Regex.Replace(text, @"(?<=\d)\s*سرعته", " سرعته");
         return System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
     }
