@@ -159,12 +159,35 @@ SELECT C.*, F.*, CAST('Eligible' AS varchar(40)) AS Reason,
     CAST(0 AS bit) AS IsDuplicate
 INTO #Validation
 FROM Converted C
+CROSS APPLY
+(
+    SELECT TRANSLATE(COALESCE(NULLIF(C.BlockEvidence,N''), C.OriginalText, N''),
+        N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'01234567890123456789') AS EvidenceText
+) E
+CROSS APPLY
+(
+    SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+        E.EvidenceText, N'/', N''), N'.', N''), N',', N''),
+        N'٬', N''), N'٫', N''), N' ', N''), NCHAR(8204), N'') AS EvidenceCompact
+) P
+CROSS APPLY
+(
+    SELECT CAST(CASE
+        WHEN C.PriceBillion IS NULL OR C.PriceBillion <= 0 THEN 0
+        WHEN (C.PriceBillion * 1000 = FLOOR(C.PriceBillion * 1000)
+              AND CHARINDEX(CONVERT(NVARCHAR(30), TRY_CONVERT(BIGINT, C.PriceBillion * 1000)), P.EvidenceCompact) > 0)
+          OR ((C.RawPrice LIKE N'%میلیارد' OR C.RawPrice LIKE N'%میلیون')
+              AND CHARINDEX(REPLACE(REPLACE(REPLACE(C.RawPrice, N' ', N''), N'/', N''), N'.', N''),
+                  P.EvidenceCompact) > 0)
+        THEN 0 ELSE 1 END AS bit) AS PriceEvidenceMissing
+) Proof
 CROSS APPLY (SELECT
     CAST(CASE WHEN ISNULL(IsSale,0) = 0 OR LegacyNonFullSale = 1 OR SaleStatus IN ('Sold','NonFullSale','Wanted') THEN 1 ELSE 0 END AS bit) AS NotAvailable,
     CAST(CASE WHEN Condition = 'Used' OR Mileage > 0 OR LegacyUsed = 1 THEN 1 ELSE 0 END AS bit) AS IsUsed,
     CAST(CASE WHEN ISNULL(Condition,'Unknown') NOT IN ('Zero','Used') AND ISNULL(Mileage,0) <= 0 AND LegacyUsed = 0 THEN 1 ELSE 0 END AS bit) AS ConditionUnconfirmed,
     CAST(CASE WHEN ISNULL(Model,'') IN (N'',N'صفر',N'خودرو',N'ماشین',N'فروش',N'قیمت',N'کارکرده') OR (Model IN (N'207',N'پژو 207') AND ISNULL(Transmission,'Unknown') = 'Unknown') THEN 1 ELSE 0 END AS bit) AS InvalidIdentity,
-    CAST(CASE WHEN PriceBillion IS NULL OR PriceBillion <= 0 OR PriceBillion >= 1000 THEN 1 ELSE 0 END AS bit) AS InvalidPrice,
+    CAST(CASE WHEN PriceBillion IS NULL OR PriceBillion <= 0 OR PriceBillion >= 1000 OR Proof.PriceEvidenceMissing = 1 THEN 1 ELSE 0 END AS bit) AS InvalidPrice,
+    Proof.PriceEvidenceMissing,
     CAST(CASE WHEN Year IS NULL OR Year > YEAR(SYSUTCDATETIME()) + 1 THEN 1 ELSE 0 END AS bit) AS InvalidYear
 ) F;
 
@@ -389,4 +412,4 @@ OUTER APPLY
 ) AS Company
 ORDER BY F.TotalCount DESC, F.CleanModel, F.Trim, F.Year DESC;
 
-SELECT Id AS ArchiveId, ChannelUsername, TelegramMessageId, VehicleIndex, Model, Trim, RawYear, Year, RawPrice, PriceBillion, Condition, Mileage, SaleStatus, Transmission, Reason, NotAvailable, IsUsed, ConditionUnconfirmed, InvalidIdentity, InvalidPrice, InvalidYear, IsDuplicate FROM #Validation ORDER BY Id, VehicleIndex;
+SELECT Id AS ArchiveId, ChannelUsername, TelegramMessageId, VehicleIndex, Model, Trim, RawYear, Year, RawPrice, PriceBillion, Condition, Mileage, SaleStatus, Transmission, Reason, NotAvailable, IsUsed, ConditionUnconfirmed, InvalidIdentity, InvalidPrice, PriceEvidenceMissing, InvalidYear, IsDuplicate FROM #Validation ORDER BY Id, VehicleIndex;
