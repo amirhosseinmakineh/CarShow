@@ -216,11 +216,18 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دنده%'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دستی %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% mt %'
             THEN CONCAT(Trim, N' اتوماتیک')
         WHEN Transmission = 'Manual'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دنده%'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دستی %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% mt %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتومات%'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
             THEN CONCAT(Trim, N' دنده')
         ELSE Trim END) AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim,
     Year, PriceBillion INTO #Eligible
