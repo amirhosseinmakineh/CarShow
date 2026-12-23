@@ -22,6 +22,21 @@ internal static class ArchiveComparisonChecks
         check(ParserService.ExtractArchiveFacts("تارا\nتمام❌برکت").SaleStatus == "Sold", "Archive facts: sold");
         check(ParserService.ExtractArchiveFacts("تارا حواله").SaleStatus == "NonFullSale", "Archive facts: allocation");
         check(ParserService.ExtractArchiveFullPrice("تارا\n۳/۲۲۳") == "3223", "Archive price: Persian shorthand");
+        // Production Telegram archive 2026-12-22: price versus phone and delivery-line evidence.
+        check(ParserService.ExtractArchiveFullPrice("تیگو 7 پرومکس سفید دو دف\nمدل ۴۰۵ برج روز\nتحویل فردایی با کفی\n99121142854\nبهبودیان") == null,
+            "Real archive 35644: missing-zero phone is not a 99 billion Toman price");
+        check(ParserService.ExtractArchiveFullPrice("207 اتومات فلز تیتانیوم 405/9\nقابل تحویل 4.240\n09122590805") == "4240",
+            "Real archive 65855: inline delivery price");
+        check(ParserService.ExtractArchiveFullPrice("دنا 6 دنده سفید قالپاق روز تحویل الان از نمایندگی 3.250.000🔥 09122517827") == "3250",
+            "Real archive 23448: inline grouped price and phone");
+        check(ParserService.ExtractArchiveFullPrice("207 پانا ارتقا مشکی بارینگ روز گلها قابل تحویل باکفی سند اماده 3.450.000🔥 09122517827") == "3450",
+            "Real archive 23425: inline grouped price after delivery details");
+        check(ParserService.ExtractArchiveFullPrice("ساینا اس سفید با ضبط 1405 برج 8 1/932/000 09001651070 خانم مرادپور") == "1932",
+            "Real archive 33008: inline grouped price before mobile");
+        check(ParserService.ExtractArchiveFullPrice("دنا 1405\nکارکرد 1/932/000") == null,
+            "Safety: formatted mileage is not a sale price");
+        check(ParserService.ExtractArchiveFullPrice("دنا 1405\nقیمت 9000000000") == "9000",
+            "Safety: explicit nine-billion-Toman price is not treated as an unlabeled phone");
         check(ParserService.ExtractArchiveFullPrice("تارا\n۳/۲۲۳\n۳/۴۰۰") == null, "Archive price: ambiguous standalone values");
         check(ParserService.ExtractArchiveFacts("سورن تیوفایو").Engine == "TU5", "Archive facts: Persian engine alias");
         check(ParserService.ExtractArchiveFullPrice("تارا\nکارکرد ۵/۰۰۰\n۳/۲۲۳") == "3223", "Archive price: mileage excluded");
@@ -187,6 +202,8 @@ internal static class ArchiveComparisonChecks
         var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "ArchiveComparison.sql"));
         check(sql.Contains("FROM CatalogLookup L") && sql.Contains("F.CleanModel AS Model"),
             "Archive SQL includes catalog lookup and cleaned model");
+        check(sql.Contains("Proof.PriceEvidenceMissing = 1") && sql.Contains("FROM #Validation WHERE Reason = 'Eligible'"),
+            "SQL excludes prices without their own vehicle evidence before grouping");
 
         var server = Environment.GetEnvironmentVariable("CARSHOW_TEST_SQL_SERVER");
         if (string.IsNullOrWhiteSpace(server))
@@ -254,13 +271,13 @@ internal static class ArchiveComparisonChecks
         long id = 0;
 
         async Task AddAd(string model, string trim, string year, string price, string? text = null,
-            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual")
+            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual", bool priceEvidence = true)
         {
             var currentId = ++id;
             var metadata = JsonSerializer.Serialize(new
             {
                 Version = version,
-                OriginalText = text ?? "Ad " + currentId,
+                OriginalText = (text ?? "Ad " + currentId) + (priceEvidence ? "\nقیمت " + price : ""),
                 Vehicles = new[] { new { Model = model, Trim = trim, Year = year, Price = price, IsSale = isSale, Condition = condition, Mileage = mileage, Transmission = transmission, SaleStatus = isSale ? "Available" : "Sold" } }
             });
             await using var command = sqlConnection.CreateCommand();
@@ -528,6 +545,37 @@ internal static class ArchiveComparisonChecks
                 identityRows.Contains(("archive model", "base trim", "Approved", 4)) &&
                 identityRows.Contains(("archive model", "base trim different", "Approved", 1)),
                 "Catalog identity merges suffix variants, preserves different trims and unknown models, and retains the price spread rule");
+        }
+        // Regression: a fake 99-billion price copied from a mobile number
+        // must not poison a legitimate 4.2-billion price group.
+        await AddAd("Evidence isolated", "trim", "2026", "4200",
+            "Evidence isolated 1405\n4/200", priceEvidence: false);
+        await AddAd("Evidence isolated", "trim", "2026", "99.121142854 میلیارد",
+            "Evidence isolated 1405\n99121142854", priceEvidence: false);
+        await using (var evidenceCommand = sqlConnection.CreateCommand())
+        {
+            evidenceCommand.CommandText = sql;
+            await using var evidenceReader = await evidenceCommand.ExecuteReaderAsync(ct);
+            var validIsolatedGroup = false;
+            while (await evidenceReader.ReadAsync(ct))
+            {
+                if (evidenceReader.GetString(evidenceReader.GetOrdinal("Model")) == "evidence isolated" &&
+                    evidenceReader.GetString(evidenceReader.GetOrdinal("Status")) == "Approved" &&
+                    evidenceReader.GetInt32(evidenceReader.GetOrdinal("TotalCount")) == 1 &&
+                    evidenceReader.GetDecimal(evidenceReader.GetOrdinal("ReferencePriceBillion")) == 4.2m)
+                    validIsolatedGroup = true;
+            }
+            check(validIsolatedGroup, "SQL: invalid phone-derived price cannot reject healthy 4.2B group");
+            check(await evidenceReader.NextResultAsync(ct), "SQL: evidence validation result set exists");
+            var rejectedPhone = false;
+            while (await evidenceReader.ReadAsync(ct))
+            {
+                var raw = evidenceReader.GetOrdinal("RawPrice");
+                if (!evidenceReader.IsDBNull(raw) && evidenceReader.GetString(raw).StartsWith("99.121142854", StringComparison.Ordinal))
+                    rejectedPhone = evidenceReader.GetString(evidenceReader.GetOrdinal("Reason")) == "InvalidPrice" &&
+                                    evidenceReader.GetBoolean(evidenceReader.GetOrdinal("PriceEvidenceMissing"));
+            }
+            check(rejectedPhone, "SQL: historical mobile number price rejected before eligibility");
         }
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         await ExecuteAsync(sqlConnection, "DROP TABLE dbo.TelegramRawArchiveSnapshots;", ct);
