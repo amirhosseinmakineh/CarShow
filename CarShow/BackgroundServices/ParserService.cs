@@ -234,6 +234,14 @@ namespace CarShow.BackgroundServices
             {
                 line = Regex.Replace(line, @"^\s*پلاک\s*(?:13|14|20)\d{2}\s*(?:روز|برج\s*\d{1,2}(?!\d))?\s*(?:حومه|تهران|اپکویی)?\s*(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}])(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}\s\uFE0F])*?(?:فردایی\s*)?(?<price>\d{4,5})(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\p{S}\p{P}\s\uFE0F])*$", "قیمت ${price}");
                 line = Regex.Replace(line, @"^(?:با\s*پلاک|رینگ)\s+(?=\d{1,3}(?:/\d{3}){1,3}\s*$)", "قیمت ");
+                // Telegram sellers often append a formatted asking price to the
+                // vehicle/delivery line, followed by emoji or a phone number.
+                // Keep the price token, not the surrounding delivery text.
+                var inlinePrices = Regex.Matches(line,
+                    @"(?<![\d/.,])(?<price>(?:\d{1,3}(?:[/.,]\d{3}){2,3}|\d{1,2}[/.,]\d{3}))(?![\d/.,])");
+                if (inlinePrices.Count == 1 &&
+                    !Regex.IsMatch(line, @"کارکرد|آمپر|امپر|کیلو\s*متر|هزار\s*تا|بیعانه|اقساط|پیش\s*پرداخت|تخفیف|کاور|لوازم|بیمه|مالیات|شماره|کد|تاریخ"))
+                    return "قیمت " + inlinePrices[0].Groups["price"].Value;
                 // Keep an explicitly labelled full price even when the seller
                 // appends "تخفیف" without a separator.
                 return Regex.Replace(line, @"(?<=\d)(?=تخفیف\b)", " ");
@@ -460,7 +468,7 @@ namespace CarShow.BackgroundServices
                 RegexOptions.Compiled);
 
             private static readonly Regex PhoneRegex = new Regex(
-                @"(?<![\d.,/])(?:\+98|0098|0)[ \t\u200c\-()]*(?:9(?:[ \t\u200c\-()]*\d){9}|[1-8](?:[ \t\u200c\-()]*\d){9})(?![\d.,/])",
+                @"(?<![\d.,/])(?:(?:\+98|0098|0)[ \t\u200c\-()]*(?:9(?:[ \t\u200c\-()]*\d){9}|[1-8](?:[ \t\u200c\-()]*\d){9})|9(?:[ \t\u200c\-()]*\d){9,10})(?![\d.,/])",
                 RegexOptions.Compiled);
 
             private static readonly Regex MileageRegex = new Regex(
@@ -609,7 +617,13 @@ namespace CarShow.BackgroundServices
                                 amount /= 1000m;
                             }
                             else if (Regex.IsMatch(token, @"^\d{6,8}$")) amount /= 1_000_000m;
-                            else if (Regex.IsMatch(token, @"^\d{9,11}$")) amount /= 1_000_000_000m;
+                            else if (Regex.IsMatch(token, @"^\d{9,11}$"))
+                            {
+                                // Bare long numbers are indistinguishable from contact
+                                // numbers; require an explicit asking-price label.
+                                if (!label.Success) continue;
+                                amount /= 1_000_000_000m;
+                            }
                             else continue;
                         }
                     }
