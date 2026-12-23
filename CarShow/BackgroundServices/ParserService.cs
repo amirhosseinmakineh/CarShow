@@ -571,8 +571,16 @@ namespace CarShow.BackgroundServices
                 var explicitUnits = new HashSet<decimal>();
                 foreach (var rawLine in block.Split('\n'))
                 {
-                    var line = PhoneRegex.Replace(NormalizeText(rawLine), " ")
-                        .Replace('٬', ',').Replace('٫', '.').Trim();
+                    var normalizedLine = NormalizeText(rawLine);
+                    var line = PhoneRegex.Replace(normalizedLine, match =>
+                    {
+                        // An explicitly labelled full Toman figure may start
+                        // with 9; avoid confusing that price with a bare phone.
+                        var before = normalizedLine[..match.Index];
+                        return match.Value.StartsWith("9", StringComparison.Ordinal) &&
+                            Regex.IsMatch(before, @"(?:^|[\s\p{S}])(?:قیمت|مبلغ|نرخ)\s*[:：]?\s*$")
+                                ? match.Value : " ";
+                    }).Replace('٬', ',').Replace('٫', '.').Trim();
                     if (Regex.IsMatch(line, @"پیش\s*پرداخت|بیعانه|اقساط|قسط|ودیعه|کاور|لوازم|بیمه|مالیات|تخفیف"))
                         continue;
                     var label = Regex.Match(line, @"(?:^|[\s\p{S}])(?:قیمت|مبلغ|نرخ)\s*[:：]?\s*(?=\d)");
