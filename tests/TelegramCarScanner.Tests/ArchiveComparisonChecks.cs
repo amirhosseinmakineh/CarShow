@@ -288,14 +288,14 @@ internal static class ArchiveComparisonChecks
         long id = 0;
 
         async Task AddAd(string model, string trim, string year, string price, string? text = null,
-            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual", bool priceEvidence = true)
+            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual", bool priceEvidence = true, string? blockEvidence = null)
         {
             var currentId = ++id;
             var metadata = JsonSerializer.Serialize(new
             {
                 Version = version,
                 OriginalText = (text ?? "Ad " + currentId) + (priceEvidence ? "\nقیمت " + price : ""),
-                Vehicles = new[] { new { Model = model, Trim = trim, Year = year, Price = price, IsSale = isSale, Condition = condition, Mileage = mileage, Transmission = transmission, SaleStatus = isSale ? "Available" : "Sold" } }
+                Vehicles = new[] { new { Model = model, Trim = trim, Year = year, Price = price, IsSale = isSale, Condition = condition, Mileage = mileage, Transmission = transmission, BlockEvidence = blockEvidence, SaleStatus = isSale ? "Available" : "Sold" } }
             });
             await using var command = sqlConnection.CreateCommand();
             command.CommandText = """
@@ -597,10 +597,10 @@ internal static class ArchiveComparisonChecks
         // Phase 21: same Tara V4 / same model year / proven same gearbox must
         // form one price reference (4.150B and 4.160B differ by < 1.5%).
         // A proven manual or an unknown gearbox must never be guessed as auto.
-        await AddAd("تارا", "v4", "2026", "4150", transmission: "Automatic");
-        await AddAd("تارا", "v4", "2026", "4160", transmission: "Automatic");
-        await AddAd("تارا", "v4", "2026", "4190", transmission: "Manual");
-        await AddAd("تارا", "v4", "2026", "4200", transmission: "Unknown");
+        await AddAd("تارا", "v4", "2026", "4150", transmission: "Automatic", blockEvidence: "تارا v4 اتومات\\nقیمت 4150");
+        await AddAd("تارا", "v4", "2026", "4160", transmission: "Automatic", blockEvidence: "تارا v4 اتومات\\nقیمت 4160");
+        await AddAd("تارا", "v4", "2026", "4190", transmission: "Manual", blockEvidence: "تارا v4 دنده\\nقیمت 4190");
+        await AddAd("تارا", "v4", "2026", "4200", transmission: "Unknown", blockEvidence: "تارا v4\\nقیمت 4200");
         await using (var gearboxCommand = sqlConnection.CreateCommand())
         {
             gearboxCommand.CommandText = sql;
