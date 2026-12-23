@@ -549,9 +549,9 @@ internal static class ArchiveComparisonChecks
         // Regression: a fake 99-billion price copied from a mobile number
         // must not poison a legitimate 4.2-billion price group.
         await AddAd("Evidence isolated", "trim", "2026", "4200",
-            "Evidence isolated 1405\\n4/200".Replace("\\\\n", "\\n"), priceEvidence: false);
+            "Evidence isolated 1405\n4/200", priceEvidence: false);
         await AddAd("Evidence isolated", "trim", "2026", "99.121142854 میلیارد",
-            "Evidence isolated 1405\\n99121142854".Replace("\\\\n", "\\n"), priceEvidence: false);
+            "Evidence isolated 1405\n99121142854", priceEvidence: false);
         await using (var evidenceCommand = sqlConnection.CreateCommand())
         {
             evidenceCommand.CommandText = sql;
