@@ -680,6 +680,146 @@ internal static class ArchiveComparisonChecks
             beforeSqlFailure.Any(x => x.Approved && !x.Deleted && x.Price == 10_000_000_000m),
             "Quality: suspect group not persisted; uncorroborated other-year singleton still eligible");
 
+        // Replay the unresolved identities from the 26 Dec scan with a representative
+        // subset of the versioned catalog. No private message text is required.
+        // This is a catalog/display resolution test, not a reconstruction of raw ads.
+        await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots; DELETE dbo.Catalog;", ct);
+        await ExecuteAsync(sqlConnection, """
+            INSERT dbo.Catalog (CompanyName, CarName, TrimName, IsDelete) VALUES
+            (N'ایران خودرو', N'تارا', N'V1', 0),
+            (N'ایران خودرو', N'سورن', N'پلاس', 0),
+            (N'ایران خودرو', N'پارس', N'پایه', 0),
+            (N'ایران خودرو', N'8S', N'پایه', 0),
+            (N'آرین موتور پویا', N'اکلیپس کراس', N'1.5literturbo', 0),
+            (N'مدیران خودرو', N'X33 Cross', N'اتوماتیک', 0),
+            (N'مدیران خودرو', N'X33', N'پایه', 0),
+            (N'مدیران خودرو', N'تیگو 7 پرو', N'مکس دو دیفرانسیل', 0),
+            (N'بهمن موتور', N'دیگنیتی', N'پرایم', 0),
+            (N'زامیاد', N'وانت نیسان دوگانه سوز', N'دوگانه سوز', 0),
+            (N'آریاک کار', N'راوفور', N'2WD', 0),
+            (N'آذریوردسال', N'RAV4', N'2WD', 0),
+            (N'معین خودرو ایرانیان', N'لوین', N'توربو 1200cc', 0),
+            (N'برساوش تجارت نیک', N'لوین', N'۱۸۰۰ هیبرید', 0),
+            (N'نگین تندیس الماس', N'Levin', N'۱۸۰۰ هیبرید', 0),
+            (N'ایرتویا', N'کرولا', N'هیبرید ۱۸۰۰ الیت', 0),
+            (N'معین خودرو ایرانیان', N'کرولا', N'هیبرید ۱۸۰۰ الیت', 0),
+            (N'یاسین موتور', N'کرولا کراس', N'هیبرید ۲ لیتری', 0),
+            (N'الماس خودرو نامی', N'کرولا کراس', N'Hybrid', 0),
+            (N'نامی خودرو پیشرو', N'Corolla Cross', N'Hybrid', 0),
+            (N'سایپا', N'کوییک', N'GX', 0),
+            (N'پارس خودرو', N'کوییک', N'GX', 0),
+            (N'سایپا', N'کوییک', N'GXR', 0),
+            (N'پارس خودرو', N'کوییک', N'GXR', 0),
+            (N'سایپا', N'کوییک', N'RS', 0),
+            (N'پارس خودرو', N'کوییک', N'RS', 0),
+            (N'آسان موتور', N'النترا', N'GL', 0),
+            (N'هرمس خودرو', N'النترا', N'GL', 0),
+            (N'آسان موتور', N'سوناتا', N'پایه', 0),
+            (N'راسا موتور خاورمیانه', N'گرند ویتارا', N'2000', 0),
+            (N'سایپا', N'151', N'GX', 1);
+            """, ct);
+        var displayCases = new (string Model, string Trim, string Year, string? Catalog, string? Company)[]
+        {
+            ("پراید وانت جی ایکس", "", "2026", null, null),
+            ("تارا71", "", "2026", "تارا", "ایران خودرو"),
+            ("اریزو 8", "", "2025", null, null),
+            ("اکلیپس داخل", "", "2025", "اکلیپس کراس", "آرین موتور پویا"),
+            ("ایکس 33 کراس", "اتوماتیک", "2026", "X33 Cross", "مدیران خودرو"),
+            ("بهمن موتور g9", "", "2024", null, null),
+            ("پراید وانت پاششی", "", "2026", null, null),
+            ("پراید وانت دیلات و پاششی", "", "2026", null, null),
+            ("تویوتا رافور فلکشیب", "", "2026", "RAV4", null),
+            ("تویوتا رافور لاکچری", "", "2026", "RAV4", null),
+            ("تیسان", "", "2026", null, null),
+            ("تیگو 7 پرومکس دو دف", "", "2026", "تیگو 7 پرو", "مدیران خودرو"),
+            ("چانگان cs 55 وارادتی", "", "2024", null, null),
+            ("چانگان uni t", "", "2026", null, null),
+            ("دیگینیتی پرایم داخل مارون", "", "2025", "دیگنیتی", "بهمن موتور"),
+            ("سورن پارس برقی", "", "2026", "سورن", "ایران خودرو"),
+            ("سورن پارس برقی گلها", "", "2026", "سورن", "ایران خودرو"),
+            ("سورن موتور پارس برقی", "", "2026", "سورن", "ایران خودرو"),
+            ("مزدا ای زد ez60 تو", "", "2026", null, null),
+            ("مزدا ای زد ez60 تو بادمجونی", "", "2026", null, null),
+            ("نیسان", "دوگانه ex", "2026", "وانت نیسان دوگانه سوز", "زامیاد"),
+            ("هایما اس 8", "", "2026", "8S", "ایران خودرو"),
+            ("وایلندر تیتانیوم دو دف ایرتویا با 360 با کارشناسی", "", "2025", null, null),
+            ("ویتارا", "اتوماتیک", "2008", null, null),
+            ("کمیاب تویوتا ونزا داخل پرتقالی", "", "2025", null, null),
+            ("النترا", "فول کرمان", "2026", "النترا", null),
+            ("تویوتا لوین ساتیار", "", "2026", "لوین", null),
+            ("تویوتا لوین معین", "", "2026", "لوین", "معین خودرو ایرانیان"),
+            ("تویوتا کرولا الیت ایرتویا", "", "2026", "کرولا", "ایرتویا"),
+            ("کرولا", "الیت", "2026", "کرولا", null),
+            ("کرولا", "الیت هیبرید یاسین", "2026", "کرولا", null),
+            ("کرولا", "الیت یاسین موتور", "2026", "کرولا", null),
+            ("کرولا کراس", "فیس جدید نامی باپلاک", "2026", "کرولا کراس", null),
+            ("کوییک", "gx", "2026", "کوییک", null),
+            ("کوییک", "gxr 7", "2026", "کوییک", null),
+            ("کوییک", "rs 6", "2026", "کوییک", null),
+            ("کوییک", "اس s", "2026", "کوییک", null),
+            // Negative and positive controls: never pick an importer not in this family,
+            // do not infer from a partial token, and require a unique compatible full name.
+            ("سوناتا", "هرمس", "2026", "سوناتا", null),
+            ("کرولا", "الیت ایرتویا معین", "2026", "کرولا", null),
+            ("کرولا", "الیت ایرتویایی", "2026", "کرولا", null),
+            ("کرولا کراس", "نامی خودرو پیشرو", "2026", "کرولا کراس", "نامی خودرو پیشرو"),
+            ("تویوتا راوفور ایرتویا", "", "2026", "RAV4", null),
+            ("هایما s8", "", "2026", "8S", "ایران خودرو"),
+            ("کوییک", "gx سایپا", "2026", "کوییک", "سایپا")
+        };
+        foreach (var item in displayCases)
+            await AddAd(item.Model, item.Trim, item.Year, "5000");
+        var displayScan = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
+        var displayGroups = displayScan.GetProperty("Groups").EnumerateArray().ToArray();
+        check(displayGroups.Length == displayCases.Length &&
+              displayGroups.All(g => g.GetProperty("Status").GetString() == "Approved" &&
+                  g.GetProperty("TotalCount").GetInt32() == 1 &&
+                  g.GetProperty("ReferencePriceToman").GetInt64() == 5_000_000_000L),
+            "Catalog replay: aliases never merge price groups or change technical approval or price");
+        foreach (var expected in displayCases)
+        {
+            var model = expected.Model.Replace('آ', 'ا').ToLowerInvariant();
+            var trim = expected.Trim.Replace('آ', 'ا').ToLowerInvariant();
+            var group = displayGroups.Single(g => g.GetProperty("Model").GetString() == model &&
+                g.GetProperty("Trim").GetString() == trim &&
+                g.GetProperty("Year").GetInt32().ToString(CultureInfo.InvariantCulture) == expected.Year);
+            var actualModel = group.GetProperty("CatalogModelName").GetString();
+            var actualCompany = group.GetProperty("CompanyName").GetString();
+            check(actualModel == expected.Catalog &&
+                  (expected.Company == null
+                      ? group.GetProperty("CompanyId").ValueKind == JsonValueKind.Null &&
+                        (actualCompany == null || actualCompany.Contains('،'))
+                      : actualCompany == expected.Company),
+                "Catalog replay: " + expected.Model + " " + expected.Trim + " => " +
+                (expected.Catalog ?? "unresolved") + " / " + (expected.Company ?? "unresolved") +
+                " (actual " + actualModel + " / " + actualCompany + ")");
+        }
+        // Simulate an older scan's stale company on a known model whose explicit
+        // importer hint contradicts the catalog. It must not be copied forward.
+        await using (var context = new CarShowContext(options))
+        {
+            var stale = await context.Cars.SingleAsync(c => c.IsReferenceApproved && !c.IsDelete && c.Name.Contains("سوناتا"), ct);
+            stale.CompanyId = catalogCompany.Id;
+            await context.SaveChangesAsync(ct);
+        }
+        // Verify a second scan finds persisted company IDs for safely resolved cases.
+        var displayRescan = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
+        var rescanGroups = displayRescan.GetProperty("Groups").EnumerateArray().ToArray();
+        check(rescanGroups.Any(g => g.GetProperty("Model").GetString() == "تویوتا لوین معین" &&
+                  g.GetProperty("CompanyId").ValueKind == JsonValueKind.Number) &&
+              rescanGroups.Any(g => g.GetProperty("Model").GetString() == "هایما اس 8" &&
+                  g.GetProperty("CompanyId").ValueKind == JsonValueKind.Number) &&
+              rescanGroups.Where(g => g.GetProperty("Model").GetString() == "کوییک" &&
+                  g.GetProperty("Trim").GetString() == "gx").All(g => g.GetProperty("CompanyId").ValueKind == JsonValueKind.Null),
+            "Catalog replay: real company IDs persisted; competing Quick manufacturers remain unresolved");
+        await using (var context = new CarShowContext(options))
+        {
+            check(await context.Cars.AnyAsync(c => c.IsReferenceApproved && !c.IsDelete &&
+                    c.Name.Contains("سوناتا") && c.CompanyId == null, ct),
+                "Catalog replay: stale prior company is not copied onto a known model with conflicting importer evidence");
+        }
+        beforeSqlFailure = await ReadCarsAsync(options, ct);
+
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         await ExecuteAsync(sqlConnection, "DROP TABLE dbo.TelegramRawArchiveSnapshots;", ct);
         try
