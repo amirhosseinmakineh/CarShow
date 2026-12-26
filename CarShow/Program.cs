@@ -241,12 +241,20 @@ using (var migrationScope = app.Services.CreateScope())
 // Import the versioned catalog from the published repository asset before the
 // Telegram background scanner starts. ImportAsync is idempotent for existing
 // company/model/trim combinations and never resets verified prices.
-var catalogSeedPath = Path.Combine(app.Environment.ContentRootPath, "Data", "Seed",
-    "CarShow_Final_Trimmed_Cars_Catalog_1405.html");
-if (!File.Exists(catalogSeedPath))
-    throw new FileNotFoundException("Required car catalog seed is missing.", catalogSeedPath);
-using (var catalogScope = app.Services.CreateScope())
+var catalogSeedFiles = new[] {
+    "CarShow_Final_Trimmed_Cars_Catalog_1405.html",
+    "CarShow_Catalog_Supplement_2026-12-26.html"
+};
+// Check all required assets before starting any import. Each import runs in its
+// own scope and transaction and is independently idempotent on a restart.
+var catalogSeedPaths = catalogSeedFiles.Select(file =>
+    Path.Combine(app.Environment.ContentRootPath, "Data", "Seed", file)).ToArray();
+foreach (var path in catalogSeedPaths)
+    if (!File.Exists(path))
+        throw new FileNotFoundException("Required car catalog seed is missing.", path);
+foreach (var catalogSeedPath in catalogSeedPaths)
 {
+    using var catalogScope = app.Services.CreateScope();
     var catalogImporter = catalogScope.ServiceProvider.GetRequiredService<CatalogImportService>();
     await using var catalogStream = File.OpenRead(catalogSeedPath);
     var catalogResult = await catalogImporter.ImportAsync(catalogStream);
