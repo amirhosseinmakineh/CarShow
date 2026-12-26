@@ -74,7 +74,11 @@ public sealed partial class TelegramScanService
                 MaxPriceBillion = reader.IsDBNull(maxPriceBillion) ? null : reader.GetDecimal(maxPriceBillion),
                 ReferencePriceBillion = reader.IsDBNull(referencePriceBillion) ? null : reader.GetDecimal(referencePriceBillion),
                 ReferencePriceToman = reader.IsDBNull(referencePriceToman) ? null : reader.GetInt64(referencePriceToman),
-                Status = reader.GetString(status)
+                Status = reader.GetString(status),
+                IndependentSourceCount = reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.IndependentSourceCount))),
+                PeerGroupCount = reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.PeerGroupCount))),
+                PeerMinPriceBillion = reader.IsDBNull(reader.GetOrdinal(nameof(ArchiveComparisonResult.PeerMinPriceBillion))) ? null : reader.GetDecimal(reader.GetOrdinal(nameof(ArchiveComparisonResult.PeerMinPriceBillion))),
+                PeerMaxPriceBillion = reader.IsDBNull(reader.GetOrdinal(nameof(ArchiveComparisonResult.PeerMaxPriceBillion))) ? null : reader.GetDecimal(reader.GetOrdinal(nameof(ArchiveComparisonResult.PeerMaxPriceBillion)))
             });
         }
         var validation = new List<Dictionary<string, object?>>();
@@ -153,8 +157,17 @@ public sealed partial class TelegramScanService
             approvedGroups = primaryApprovedCount,
             secondaryMergedCount = primaryApprovedCount - approved.Count,
             secondaryDecisions = secondary.Decisions,
-            referenceEvidence = new { SingleSample = approved.Count(x => x.ValidCount == 1), MultipleSamples = approved.Count(x => x.ValidCount > 1), MissingCompany = approved.Count(x => !x.CompanyId.HasValue) },
-            suspiciousPriceCandidates = FindRepeatedRejectedPrices(rejected),
+            referenceEvidence = new
+            {
+                SingleSample = approved.Count(x => x.ValidCount == 1),
+                MultipleSamples = approved.Count(x => x.ValidCount > 1),
+                IndependentMultiSource = approved.Count(x => x.IndependentSourceCount > 1),
+                SameChannelMultipleSamples = approved.Count(x => x.ValidCount > 1 && x.IndependentSourceCount <= 1),
+                SingleSampleWithoutPeerRange = approved.Count(x => x.ValidCount == 1 && x.PeerGroupCount < 2),
+                MissingCompany = approved.Count(x => !x.CompanyId.HasValue),
+                MissingCatalogModel = approved.Count(x => string.IsNullOrWhiteSpace(x.CatalogModelName))
+            },
+            suspiciousPriceCandidates = FindRepeatedRejectedPrices(rejected).Concat(FindSingleSampleOutliers(rejected)).ToArray(),
             repeatedAdvertisementPrices = FindRepeatedAdvertisementPrices(validation),
             rejectedGroups = rejected.Count,
             deletedCars = refresh.Deleted,
@@ -180,7 +193,13 @@ public sealed partial class TelegramScanService
                 AdvertisementCount = x.ValidCount,
                 CanonicalIdentity = CanonicalReferenceIdentity(x.Model, x.Trim, x.Year),
                 x.ReferencePriceBillion,
-                EvidenceLevel = x.ValidCount == 1 ? "SingleSample" : "MultipleSamples"
+                EvidenceLevel = x.ValidCount == 1 ? "SingleSample" : "MultipleSamples",
+                x.IndependentSourceCount,
+                x.PeerGroupCount,
+                SourceEvidenceLevel = x.IndependentSourceCount > 1 ? "MultipleChannels" : "SingleChannel",
+                PeerRangeCheck = x.ValidCount != 1 ? "NotApplicable" : x.PeerGroupCount >= 2 ? "WithinGrossOutlierGuard" : "InsufficientPeers",
+                CatalogMatchStatus = x.CompanyId.HasValue && !string.IsNullOrWhiteSpace(x.CatalogModelName) ? "Matched" :
+                    !string.IsNullOrWhiteSpace(x.CatalogModelName) ? "CompanyUnresolved" : "ModelUnresolved"
             }).ToList(),
             RejectedReferences = rejected.Select(x => new
             {
@@ -205,6 +224,14 @@ public sealed partial class TelegramScanService
             .Where(g => g.Select(x => x["Model"] as string).Distinct(StringComparer.Ordinal).Count() >= 3)
             .OrderByDescending(g => g.Count()).ThenBy(g => g.Key)
             .Select(g => (object)new { PriceBillion = g.Key, Reason = "RepeatedPriceAcrossModels", Count = g.Count(), Items = g.ToArray() }).ToArray();
+
+    public static object[] FindSingleSampleOutliers(IEnumerable<ArchiveComparisonResult> rows) =>
+        rows.Where(x => x.Status == "SuspiciousSingleSample")
+            .Select(x => (object)new
+            {
+                PriceBillion = x.MedianPriceBillion, Reason = x.Status, x.Model, x.Trim, x.Year,
+                x.PeerGroupCount, x.PeerMinPriceBillion, x.PeerMaxPriceBillion, x.IndependentSourceCount
+            }).ToArray();
 
     public static object[] FindRepeatedRejectedPrices(IEnumerable<ArchiveComparisonResult> rows) =>
         rows.Where(x => x.Status == "PriceSpreadExceeded")
@@ -461,6 +488,10 @@ public sealed partial class TelegramScanService
             row.PersianYear,
             PriceSampleCount = row.ValidCount,
             AdvertisementCount = row.ValidCount,
+            row.IndependentSourceCount,
+            row.PeerGroupCount,
+            row.PeerMinPriceBillion,
+            row.PeerMaxPriceBillion,
             row.ReferencePriceBillion,
             row.ReferencePriceToman,
             ComparisonApproved = true,

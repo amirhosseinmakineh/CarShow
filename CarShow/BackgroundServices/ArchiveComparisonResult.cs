@@ -18,4 +18,8 @@ public sealed record ArchiveComparisonResult
     public decimal? ReferencePriceBillion { get; init; }
     public long? ReferencePriceToman { get; init; }
     public string Status { get; init; } = string.Empty;
+    public int IndependentSourceCount { get; init; }
+    public int PeerGroupCount { get; init; }
+    public decimal? PeerMinPriceBillion { get; init; }
+    public decimal? PeerMaxPriceBillion { get; init; }
 }

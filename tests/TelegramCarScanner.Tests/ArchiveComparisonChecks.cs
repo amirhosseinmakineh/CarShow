@@ -288,7 +288,7 @@ internal static class ArchiveComparisonChecks
         long id = 0;
 
         async Task AddAd(string model, string trim, string year, string price, string? text = null,
-            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual", bool priceEvidence = true, string? blockEvidence = null)
+            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual", bool priceEvidence = true, string? blockEvidence = null, string channel = "test")
         {
             var currentId = ++id;
             var metadata = JsonSerializer.Serialize(new
@@ -300,8 +300,9 @@ internal static class ArchiveComparisonChecks
             await using var command = sqlConnection.CreateCommand();
             command.CommandText = """
                 INSERT dbo.TelegramRawArchiveSnapshots (ChannelUsername, TelegramMessageId, CollectedAt, Metadata)
-                VALUES (N'test', @id, @collected, @metadata);
+                VALUES (@channel, @id, @collected, @metadata);
                 """;
+            command.Parameters.Add("@channel", SqlDbType.NVarChar, 128).Value = channel;
             command.Parameters.Add("@id", SqlDbType.BigInt).Value = messageId ?? currentId;
             command.Parameters.Add("@collected", SqlDbType.DateTimeOffset).Value = baseTime.AddSeconds(seconds);
             command.Parameters.Add("@metadata", SqlDbType.NVarChar, -1).Value = metadata;
@@ -621,6 +622,64 @@ internal static class ArchiveComparisonChecks
                 variants.Any(x => x.Trim == "v4" && x.Count == 1 && x.Price == 4.200m),
                 "Phase 21 SQL: Tara automatic grouped; manual and unknown separated");
         }
+        // Real-scan regression: use the observed Dena price levels, without
+        // requiring private Telegram message text in the test repository.
+        await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
+        await ExecuteAsync(sqlConnection, """
+            INSERT dbo.Catalog (CompanyName, CarName, TrimName, IsDelete) VALUES
+            (N'ایران خودرو', N'آریزو 8', N'پایه', 0),
+            (N'ایران خودرو', N'shared model', N'first trim', 0),
+            (N'سایپا', N'shared model', N'second trim', 0);
+            """, ct);
+        await AddAd("دنا", "اپشنال", "2025", "4000", condition: "Used");
+        await AddAd("دنا", "اتوماتیک اپشنال", "2025", "3780", condition: "Used");
+        await AddAd("دنا", "اپشنال تیتانیوم", "2025", "10000", condition: "Used");
+        await AddAd("دنا", "پرت ارزان", "2025", "1500");
+        await AddAd("دنا", "تیتانیوم", "2026", "10000"); // Do not compare against another year.
+        await AddAd("Source one", "trim", "2026", "3000");
+        await AddAd("Source one", "trim", "2026", "3010");
+        await AddAd("Source two", "trim", "2026", "3000");
+        await AddAd("Source two", "trim", "2026", "3010", channel: "other");
+        await AddAd("اریزو8", "پایه", "2026", "10400");
+        await AddAd("shared model", "first trim", "2026", "6000");
+        await AddAd("shared model", "unknown trim", "2026", "6010");
+        await AddAd("207", "هیدرولیک", "2026", "3090", blockEvidence: "207 دنده هیدرولیک قیمت 3090");
+        await AddAd("پژو 207 هیدرولیک", "", "2026", "3130", blockEvidence: "پژو 207 دنده هیدرولیک قیمت 3130");
+        var quality = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
+        var qualityGroups = quality.GetProperty("Groups").EnumerateArray().ToArray();
+        JsonElement FindQuality(string model, string trim, int year = 2026) =>
+            qualityGroups.Single(g => g.GetProperty("Model").GetString() == model &&
+                g.GetProperty("Trim").GetString() == trim && g.GetProperty("Year").GetInt32() == year);
+        check(FindQuality("دنا", "اپشنال تیتانیوم", 2025).GetProperty("Status").GetString() == "SuspiciousSingleSample" &&
+              FindQuality("دنا", "پرت ارزان", 2025).GetProperty("Status").GetString() == "SuspiciousSingleSample" &&
+              FindQuality("دنا", "اپشنال تیتانیوم", 2025).GetProperty("ReferencePriceToman").ValueKind == JsonValueKind.Null &&
+              quality.GetProperty("suspiciousPriceCandidates").EnumerateArray().Count(x => x.GetProperty("Reason").GetString() == "SuspiciousSingleSample") == 2,
+            "Quality: gross high and low single-sample outliers withheld and reported");
+        check(FindQuality("دنا", "اپشنال", 2025).GetProperty("Status").GetString() == "Approved" &&
+              FindQuality("دنا", "اتوماتیک اپشنال", 2025).GetProperty("Status").GetString() == "Approved" &&
+              FindQuality("دنا", "تیتانیوم").GetProperty("Status").GetString() == "Approved" &&
+              FindQuality("دنا", "تیتانیوم").GetProperty("PeerGroupCount").GetInt32() == 0,
+            "Quality: healthy singleton and different model-year price retained");
+        check(FindQuality("source one","trim").GetProperty("IndependentSourceCount").GetInt32() == 1 &&
+              FindQuality("source two","trim").GetProperty("IndependentSourceCount").GetInt32() == 2 &&
+              quality.GetProperty("referenceEvidence").GetProperty("SameChannelMultipleSamples").GetInt32() >= 1 &&
+              quality.GetProperty("referenceEvidence").GetProperty("IndependentMultiSource").GetInt32() == 1,
+            "Quality: distinct channels rather than ad count establish cross-channel corroboration");
+        check(FindQuality("اریزو8", "پایه").GetProperty("CompanyId").GetInt64() == catalogCompany.Id &&
+              FindQuality("shared model","first trim").GetProperty("CompanyId").GetInt64() == catalogCompany.Id &&
+              FindQuality("shared model","unknown trim").GetProperty("CompanyId").ValueKind == JsonValueKind.Null &&
+              FindQuality("shared model","unknown trim").GetProperty("CatalogModelName").GetString() == "shared model",
+            "Quality: exact compact model and unique trim map catalog; ambiguous importer stays unresolved");
+        var aliases = qualityGroups.Where(g => g.GetProperty("Model").GetString() == "207").ToArray();
+        check(aliases.Length == 1 && aliases[0].GetProperty("TotalCount").GetInt32() == 2 &&
+              aliases[0].GetProperty("ReferencePriceBillion").GetDecimal() == 3.11m,
+            "Quality: 207 and Peugeot 207 embedded technical trim compare as one identity");
+        var beforeSqlFailure = await ReadCarsAsync(options, ct);
+        check(!beforeSqlFailure.Any(x => x.Approved && !x.Deleted &&
+                (x.Name.Contains("پرت ارزان") || x.Name.Contains("اپشنال تیتانیوم"))) &&
+            beforeSqlFailure.Any(x => x.Approved && !x.Deleted && x.Price == 10_000_000_000m),
+            "Quality: suspect group not persisted; uncorroborated other-year singleton still eligible");
+
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         await ExecuteAsync(sqlConnection, "DROP TABLE dbo.TelegramRawArchiveSnapshots;", ct);
         try
@@ -630,7 +689,7 @@ internal static class ArchiveComparisonChecks
         }
         catch (SqlException)
         {
-            check((await ReadCarsAsync(options, ct)).SequenceEqual(afterRepeat), "Failed SQL execution preserves cars");
+            check((await ReadCarsAsync(options, ct)).SequenceEqual(beforeSqlFailure), "Failed SQL execution preserves cars");
         }
     }
 
