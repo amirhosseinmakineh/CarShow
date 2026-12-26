@@ -397,7 +397,12 @@ public sealed partial class TelegramScanService
                         && !old.Car.ImageName.StartsWith("/images/cars/model-", StringComparison.Ordinal)
                         && images.Add(slug))
                         replacement.ImageName = old.Car.ImageName;
-                    if (replacement.CompanyId is null && old.Car.CompanyId is not null && companies.Add(slug))
+                    // If the latest catalog resolved the model but not the company,
+                    // an old company ID must not override that explicit ambiguity.
+                    // Preserve historical/manual company associations only when the
+                    // model itself is still missing from the catalog.
+                    if (replacement.CompanyId is null && old.Car.CompanyId is not null &&
+                        string.IsNullOrWhiteSpace(identities[slug].CatalogModelName) && companies.Add(slug))
                         replacement.CompanyId = old.Car.CompanyId;
 
                     // Keep the ID of an exact match with dependent history or orders.

@@ -1,5 +1,6 @@
 SET NOCOUNT ON;
-DROP TABLE IF EXISTS #IdentityCandidates, #ObservedTrims, #CatalogIdentityTrims, #Eligible, #Validation;
+DROP TABLE IF EXISTS #IdentityCandidates, #ObservedTrims, #CatalogIdentityTrims, #Eligible, #Validation,
+    #CatalogModelAliases, #CatalogDisplayRows, #CatalogDisplayCompanies, #CatalogModelForms, #CatalogCompanyForms;
 WITH Deduplicated AS
 (
     SELECT
@@ -277,6 +278,77 @@ SELECT Model, Trim FROM #ObservedTrims
 WHERE Samples >= 3 AND MaxPrice < MinPrice * 1.015;
 CREATE INDEX IX_Candidates ON #IdentityCandidates(ModelKey, TrimKey);
 
+-- Aliases are for catalog/display lookup only, after prices and technical
+-- identities have been finalized. They do not merge archive price groups.
+-- A family is usable only if a real, non-deleted catalog row exists.
+    SELECT AliasKey, FamilyKey INTO #CatalogModelAliases FROM (VALUES
+        (N'پژو 207', N'207'),
+        (N'تارا71', N'تارا'),
+        (N'اکلیپس', N'اکلیپس کراس'),
+        (N'ایکس 33 کراس', N'x33 cross'),
+        (N'ایکس33 کراس', N'x33 cross'),
+        (N'پراید وانت', N'151'),
+        (N'وانت پراید', N'151'),
+        (N'پراید 151', N'151'),
+        (N'سایپا 151', N'151'),
+        (N'رافور', N'rav4'),
+        (N'راوفور', N'rav4'),
+        (N'راو فور', N'rav4'),
+        (N'تیگو 7 پرومکس', N'تیگو 7 پرو'),
+        (N'تیگو 7 پرو مکس', N'تیگو 7 پرو'),
+        (N'دیگینیتی', N'دیگنیتی'),
+        (N'نیسان دوگانه', N'وانت نیسان دوگانه سوز'),
+        (N'هایما اس 8', N'8s'),
+        (N'هایما s8', N'8s'),
+        (N'هایما 8s', N'8s'),
+        (N'هایما اس8', N'8s'),
+        (N'چانگان cs 55', N'cs55'),
+        (N'چانگان cs55', N'cs55'),
+        (N'cs 55', N'cs55'),
+        (N'چانگان uni t', N'uni-t'),
+        (N'چانگان uni-t', N'uni-t'),
+        (N'uni t', N'uni-t'),
+        (N'مزدا ای زد ez60', N'ez60'),
+        (N'مزدا ez60', N'ez60'),
+        (N'وایلندر', N'wildlander'),
+        (N'ونزا', N'venza'),
+        (N'levin', N'لوین'),
+        (N'corolla cross', N'کرولا کراس')
+    ) A(AliasKey, FamilyKey);
+
+    SELECT COALESCE(A.FamilyKey, K.ModelKey) AS CarName, K.ModelKey AS SourceModelKey,
+        K.TrimKey, K.CompanyKey, TRIM(C.CompanyName) AS CompanyName, TRIM(C.CarName) AS CatalogModelName
+    INTO #CatalogDisplayRows
+    FROM dbo.Catalog C
+    CROSS APPLY (SELECT
+        LOWER(TRIM(REPLACE(REPLACE(REPLACE(TRANSLATE(C.CarName, N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '), N'  ', N' '), N'  ', N' '))) AS ModelKey,
+        LOWER(TRIM(REPLACE(REPLACE(REPLACE(TRANSLATE(ISNULL(C.TrimName,N''), N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '), N'  ', N' '), N'  ', N' '))) AS TrimKey,
+        LOWER(TRIM(REPLACE(REPLACE(REPLACE(TRANSLATE(C.CompanyName, N'آيك', N'ایک'), NCHAR(8204), N' '), N'  ', N' '), N'  ', N' '))) AS CompanyKey) K
+    LEFT JOIN #CatalogModelAliases A ON A.AliasKey = K.ModelKey
+    WHERE C.IsDelete = 0 AND K.ModelKey <> N'' AND ISNULL(K.CompanyKey, N'') <> N'';
+
+    SELECT CarName, CompanyName, CompanyKey,
+        MIN(CASE WHEN SourceModelKey = CarName THEN CatalogModelName END) AS CanonicalName,
+        MIN(CatalogModelName) AS CatalogModelName
+    INTO #CatalogDisplayCompanies
+    FROM #CatalogDisplayRows GROUP BY CarName, CompanyName, CompanyKey;
+
+SELECT CarName, SourceModelKey AS MatchKey INTO #CatalogModelForms FROM #CatalogDisplayRows
+UNION SELECT CarName, CarName FROM #CatalogDisplayCompanies
+UNION SELECT L.CarName, A.AliasKey FROM #CatalogDisplayCompanies L JOIN #CatalogModelAliases A ON A.FamilyKey = L.CarName;
+
+-- Only full company names and explicit, reviewed abbreviations are hints;
+-- generic words (e.g. "کرمان", "پارس") cannot identify an importer.
+    SELECT DISTINCT CompanyKey AS HintKey, CompanyKey INTO #CatalogCompanyForms FROM #CatalogDisplayCompanies
+    UNION
+    SELECT HintKey, CompanyKey FROM (VALUES
+        (N'معین', N'معین خودرو ایرانیان'), (N'معین', N'معین موتور'),
+        (N'ساتیار', N'ساتیار خودرو اسیا'),
+        (N'هرمس', N'هرمس خودرو'),
+        (N'یاسین', N'یاسین موتور'),
+        (N'نامی', N'الماس خودرو نامی'), (N'نامی', N'نامی خودرو پیشرو')
+    ) H(HintKey, CompanyKey);
+
 WITH IdentityResolved AS
 (
     SELECT E.Model,
@@ -389,27 +461,12 @@ CleanedModels AS
         END AS CleanModel
     FROM FinalResult
 ),
-CatalogNormalized AS
-(
-    SELECT CASE WHEN K.ModelKey IN (N'207',N'پژو 207') THEN N'207' ELSE K.ModelKey END AS CarName,
-        K.TrimKey, TRIM(C.CompanyName) AS CompanyName, TRIM(C.CarName) AS CatalogModelName
-    FROM dbo.Catalog C
-    CROSS APPLY (SELECT
-        LOWER(TRIM(REPLACE(TRANSLATE(C.CarName, N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS ModelKey,
-        LOWER(TRIM(REPLACE(TRANSLATE(ISNULL(C.TrimName,N''), N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS TrimKey) K
-    WHERE C.IsDelete = 0 AND K.ModelKey <> N'' AND ISNULL(TRIM(C.CompanyName), N'') <> N''
-),
-CatalogCompanies AS
-(
-    SELECT CarName, CompanyName, MIN(CatalogModelName) AS CatalogModelName
-    FROM CatalogNormalized GROUP BY CarName, CompanyName
-),
 CatalogLookup AS
 (
     SELECT CarName,
         STRING_AGG(CAST(CompanyName AS NVARCHAR(MAX)), N'، ') AS CompanyName,
-        MIN(CatalogModelName) AS CatalogModelName
-    FROM CatalogCompanies GROUP BY CarName
+        COALESCE(MIN(CanonicalName), MIN(CatalogModelName)) AS CatalogModelName
+    FROM #CatalogDisplayCompanies GROUP BY CarName
 )
 SELECT
     TRIM(CONCAT(F.CleanModel, N' ', F.Trim)) AS [نام خودرو],
@@ -446,26 +503,34 @@ SELECT
 FROM CleanedModels F
 CROSS APPLY
 (
-    SELECT LOWER(TRIM(REPLACE(TRANSLATE(F.CleanModel,
-        N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS ModelKey,
-        LOWER(TRIM(REPLACE(TRANSLATE(CONCAT(F.CleanModel, N' ', F.Trim),
-        N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS FullKey
+    SELECT LOWER(TRIM(REPLACE(REPLACE(REPLACE(TRANSLATE(F.CleanModel,
+        N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '), N'  ', N' '), N'  ', N' '))) AS ModelKey,
+        LOWER(TRIM(REPLACE(REPLACE(REPLACE(TRANSLATE(CONCAT(F.CleanModel, N' ', F.Trim),
+        N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '), N'  ', N' '), N'  ', N' '))) AS FullKey
 ) K
 OUTER APPLY
 (
-    SELECT CASE WHEN COUNT(DISTINCT B.CompanyName) = 1 THEN MIN(B.CompanyName) END AS CompanyName,
+    SELECT CASE WHEN COUNT(*) = 1 THEN MIN(B.CompanyName) END AS CompanyName,
         CASE WHEN COUNT(*) = 1 THEN MIN(B.CatalogModelName) END AS CatalogModelName,
         CASE WHEN COUNT(*) = 1 THEN MIN(B.CarName) END AS CatalogKey
     FROM
     (
         SELECT TOP (1) WITH TIES L.CarName, L.CompanyName, L.CatalogModelName
         FROM CatalogLookup L
-        WHERE L.CarName = K.ModelKey
-           OR REPLACE(L.CarName,N' ',N'') = REPLACE(K.ModelKey,N' ',N'')
-           OR (LEN(L.CarName) >= 2 AND CHARINDEX(N' ' + L.CarName + N' ', N' ' + K.FullKey + N' ') > 0)
-        ORDER BY CASE WHEN L.CarName = K.ModelKey THEN 0
-                      WHEN REPLACE(L.CarName,N' ',N'') = REPLACE(K.ModelKey,N' ',N'') THEN 1 ELSE 2 END,
-                 CASE WHEN REPLACE(L.CarName,N' ',N'') = REPLACE(K.ModelKey,N' ',N'') THEN 0 ELSE LEN(L.CarName) END DESC
+        CROSS APPLY
+        (
+            SELECT TOP (1) OrderRank, MatchLength
+            FROM #CatalogModelForms MF
+            CROSS APPLY (SELECT CASE
+                WHEN MF.MatchKey = K.ModelKey THEN 0
+                WHEN REPLACE(MF.MatchKey,N' ',N'') = REPLACE(K.ModelKey,N' ',N'') THEN 1
+                WHEN LEN(MF.MatchKey) >= 2 AND LEFT(K.ModelKey, LEN(MF.MatchKey) + 1) = MF.MatchKey + N' ' THEN 2
+                WHEN LEN(MF.MatchKey) >= 2 AND CHARINDEX(N' ' + MF.MatchKey + N' ', N' ' + K.FullKey + N' ') > 0 THEN 3
+                END AS OrderRank, LEN(MF.MatchKey) AS MatchLength) R
+            WHERE MF.CarName = L.CarName AND R.OrderRank IS NOT NULL
+            ORDER BY OrderRank, CASE WHEN OrderRank <= 1 THEN 0 ELSE MatchLength END DESC
+        ) M
+        ORDER BY M.OrderRank, CASE WHEN M.OrderRank <= 1 THEN 0 ELSE M.MatchLength END DESC
     ) B
 ) C
 OUTER APPLY
@@ -473,11 +538,35 @@ OUTER APPLY
     -- A shared model can belong to multiple importers; only a unique exact
     -- catalog trim may resolve the company. Never pick an arbitrary importer.
     SELECT CASE WHEN COUNT(DISTINCT CN.CompanyName) = 1 THEN MIN(CN.CompanyName) END AS CompanyName
-    FROM CatalogNormalized CN
+    FROM #CatalogDisplayRows CN
     WHERE CN.CarName = C.CatalogKey AND CN.TrimKey <> N''
       AND CN.TrimKey = F.Trim
 ) TrimCompany
-CROSS APPLY (SELECT COALESCE(TrimCompany.CompanyName, C.CompanyName) AS CompanyName) Resolved
+OUTER APPLY
+(
+    -- A company hint must be a complete token sequence and compatible with the
+    -- chosen catalog family. A longer explicit name supersedes its abbreviation;
+    -- two different hints, or a hint outside this model's catalog, stay unresolved.
+    SELECT COUNT(DISTINCT H.HintKey) AS HintCount,
+        COUNT(DISTINCT CC.CompanyName) AS CompatibleCompanyCount,
+        MIN(CC.CompanyName) AS CompanyName
+    FROM #CatalogCompanyForms H
+    LEFT JOIN #CatalogDisplayCompanies CC ON CC.CarName = C.CatalogKey AND CC.CompanyKey = H.CompanyKey
+    WHERE LEN(H.HintKey) >= 4
+      AND CHARINDEX(N' ' + H.HintKey + N' ', N' ' + K.FullKey + N' ') > 0
+      AND NOT EXISTS (
+          SELECT 1 FROM #CatalogCompanyForms Longer
+          WHERE LEN(Longer.HintKey) > LEN(H.HintKey)
+            AND CHARINDEX(N' ' + H.HintKey + N' ', N' ' + Longer.HintKey + N' ') > 0
+            AND CHARINDEX(N' ' + Longer.HintKey + N' ', N' ' + K.FullKey + N' ') > 0
+      )
+) Hint
+CROSS APPLY (SELECT CASE
+    WHEN Hint.HintCount = 0 THEN COALESCE(TrimCompany.CompanyName, C.CompanyName)
+    WHEN Hint.HintCount = 1 AND Hint.CompatibleCompanyCount = 1
+        AND (TrimCompany.CompanyName IS NULL OR TrimCompany.CompanyName = Hint.CompanyName)
+        THEN Hint.CompanyName
+    ELSE NULL END AS CompanyName) Resolved
 OUTER APPLY
 (
     SELECT MIN(RegisteredCompany.Id) AS CompanyId
