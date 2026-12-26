@@ -305,12 +305,16 @@ CREATE INDEX IX_Candidates ON #IdentityCandidates(ModelKey, TrimKey);
         (N'چانگان cs 55', N'cs55'),
         (N'چانگان cs55', N'cs55'),
         (N'cs 55', N'cs55'),
+        (N'cs55 plus', N'cs55'),
         (N'چانگان uni t', N'uni-t'),
         (N'چانگان uni-t', N'uni-t'),
         (N'uni t', N'uni-t'),
         (N'مزدا ای زد ez60', N'ez60'),
         (N'مزدا ez60', N'ez60'),
+        (N'ez-60', N'ez60'),
         (N'وایلندر', N'wildlander'),
+        (N'وایلدلندر', N'wildlander'),
+        (N'وایلد لندر', N'wildlander'),
         (N'ونزا', N'venza'),
         (N'levin', N'لوین'),
         (N'corolla cross', N'کرولا کراس')
@@ -339,15 +343,21 @@ UNION SELECT L.CarName, A.AliasKey FROM #CatalogDisplayCompanies L JOIN #Catalog
 
 -- Only full company names and explicit, reviewed abbreviations are hints;
 -- generic words (e.g. "کرمان", "پارس") cannot identify an importer.
-    SELECT DISTINCT CompanyKey AS HintKey, CompanyKey INTO #CatalogCompanyForms FROM #CatalogDisplayCompanies
+-- A reviewed phrase may be scoped to one family AND manufacture year.
+-- The 2025 Elantra Full catalog names KTL as the importer; do not make
+-- "کرمان" a global alias for either KTL or Kerman Motor.
+    SELECT DISTINCT CompanyKey AS HintKey, CompanyKey,
+        CAST(NULL AS NVARCHAR(200)) AS FamilyKey, CAST(NULL AS INT) AS HintYear
+    INTO #CatalogCompanyForms FROM #CatalogDisplayCompanies
     UNION
-    SELECT HintKey, CompanyKey FROM (VALUES
+    SELECT HintKey, CompanyKey, NULL, NULL FROM (VALUES
         (N'معین', N'معین خودرو ایرانیان'), (N'معین', N'معین موتور'),
         (N'ساتیار', N'ساتیار خودرو اسیا'),
         (N'هرمس', N'هرمس خودرو'),
         (N'یاسین', N'یاسین موتور'),
         (N'نامی', N'الماس خودرو نامی'), (N'نامی', N'نامی خودرو پیشرو')
-    ) H(HintKey, CompanyKey);
+    ) H(HintKey, CompanyKey)
+    UNION SELECT N'فول کرمان', N'ktl', N'النترا', 2025;
 
 WITH IdentityResolved AS
 (
@@ -552,11 +562,15 @@ OUTER APPLY
         MIN(CC.CompanyName) AS CompanyName
     FROM #CatalogCompanyForms H
     LEFT JOIN #CatalogDisplayCompanies CC ON CC.CarName = C.CatalogKey AND CC.CompanyKey = H.CompanyKey
-    WHERE LEN(H.HintKey) >= 4
+    WHERE (LEN(H.HintKey) >= 4 OR H.HintKey = N'ktl')
+      AND (H.FamilyKey IS NULL OR H.FamilyKey = C.CatalogKey)
+      AND (H.HintYear IS NULL OR H.HintYear = F.Year)
       AND CHARINDEX(N' ' + H.HintKey + N' ', N' ' + K.FullKey + N' ') > 0
       AND NOT EXISTS (
           SELECT 1 FROM #CatalogCompanyForms Longer
           WHERE LEN(Longer.HintKey) > LEN(H.HintKey)
+            AND (Longer.FamilyKey IS NULL OR Longer.FamilyKey = C.CatalogKey)
+            AND (Longer.HintYear IS NULL OR Longer.HintYear = F.Year)
             AND CHARINDEX(N' ' + H.HintKey + N' ', N' ' + Longer.HintKey + N' ') > 0
             AND CHARINDEX(N' ' + Longer.HintKey + N' ', N' ' + K.FullKey + N' ') > 0
       )
