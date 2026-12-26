@@ -65,10 +65,14 @@ Normalized AS
                 AND LEFT(N.ModelName, LEN(N.ModelName) / 2) = RIGHT(N.ModelName, LEN(N.ModelName) / 2)
                 AND SUBSTRING(N.ModelName, LEN(N.ModelName) / 2 + 1, 1) = N' '
             THEN LEFT(N.ModelName, LEN(N.ModelName) / 2)
+            WHEN N.ModelName IN (N'207', N'پژو 207')
+              OR N.ModelName LIKE N'207 %' OR N.ModelName LIKE N'پژو 207 %' THEN N'207'
             ELSE N.ModelName
         END AS Model,
         TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-            N' ' + N.TrimName + N' ',
+            N' ' + CASE WHEN Embedded.EmbeddedTrim = N'' THEN N.TrimName
+                     WHEN N.TrimName IN (N'', Embedded.EmbeddedTrim) THEN Embedded.EmbeddedTrim
+                     ELSE CONCAT(Embedded.EmbeddedTrim, N' ', N.TrimName) END + N' ',
             N' با رینگ ', N' '),
             N' پانا ', N' پانوراما '),
             N' اتومات ', N' اتوماتیک '),
@@ -97,6 +101,11 @@ Normalized AS
                 N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789')),
                 NCHAR(8204), N' '), NCHAR(9), N' '), N'  ', N' '), N'  ', N' ')) AS TrimName
     ) N
+    CROSS APPLY (SELECT CASE
+        WHEN N.ModelName IN (N'207 207', N'پژو 207 پژو 207') THEN N''
+        WHEN N.ModelName LIKE N'پژو 207 %' THEN TRIM(SUBSTRING(N.ModelName, 9, 200))
+        WHEN N.ModelName LIKE N'207 %' THEN TRIM(SUBSTRING(N.ModelName, 5, 200))
+        ELSE N'' END AS EmbeddedTrim) Embedded
 ),
 PriceParts AS
 (
@@ -236,11 +245,11 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
             THEN CONCAT(Trim, N' دنده')
         ELSE Trim END) AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim,
-    Year, PriceBillion INTO #Eligible
+    Year, PriceBillion, ChannelUsername INTO #Eligible
 FROM #Validation WHERE Reason = 'Eligible';
 CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim) INCLUDE (PriceBillion);
 
-SELECT DISTINCT CAST(N.ModelKey AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS ModelKey,
+SELECT DISTINCT CAST(CASE WHEN N.ModelKey IN (N'207',N'پژو 207') THEN N'207' ELSE N.ModelKey END AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS ModelKey,
         CAST(N.TrimKey AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS TrimKey
     INTO #CatalogIdentityTrims
     FROM dbo.Catalog C
@@ -272,7 +281,7 @@ WITH IdentityResolved AS
 (
     SELECT E.Model,
         COALESCE(Match.TrimKey, E.Trim) AS Trim,
-        E.Year, E.PriceBillion
+        E.Year, E.PriceBillion, E.ChannelUsername
     FROM #Eligible E
     OUTER APPLY
     (
@@ -324,6 +333,7 @@ PriceStatistics AS
         Trim,
         Year,
         MAX(TotalCount) AS TotalCount,
+        COUNT(DISTINCT NULLIF(TRIM(ChannelUsername), N'')) AS IndependentSourceCount,
         MIN(PriceBillion) AS MinPrice,
         MAX(PriceBillion) AS MaxPrice,
         AVG(PriceBillion) AS AveragePrice,
@@ -340,12 +350,32 @@ PriceStatistics AS
     FROM Ranked
     GROUP BY Model, Trim, Year
 ),
+-- A singleton is still eligible under the existing business rule. A
+-- conservative review gate stops gross outliers only when at least two
+-- OTHER same-model/same-year internally consistent trim groups corroborate
+-- the price range. We never use other model years or cross-model prices.
+PeerRanges AS
+(
+    SELECT F.*, P.PeerGroupCount, P.PeerMinPrice, P.PeerMaxPrice
+    FROM PriceStatistics F
+    OUTER APPLY
+    (
+        SELECT COUNT(*) AS PeerGroupCount,
+            MIN(X.AveragePrice) AS PeerMinPrice, MAX(X.AveragePrice) AS PeerMaxPrice
+        FROM PriceStatistics X
+        WHERE X.Model = F.Model AND X.Year = F.Year AND X.Trim <> F.Trim
+          AND X.MaxPrice < X.MinPrice * 1.015
+    ) P
+),
 FinalResult AS
 (
-    SELECT
-        *,
-        CASE WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded' ELSE 'Approved' END AS Status
-    FROM PriceStatistics
+    SELECT *,
+        CASE WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded'
+             WHEN TotalCount = 1 AND PeerGroupCount >= 2
+              AND (AveragePrice >= PeerMaxPrice * 2 OR AveragePrice * 2 <= PeerMinPrice)
+                 THEN 'SuspiciousSingleSample'
+             ELSE 'Approved' END AS Status
+    FROM PeerRanges
 ),
 CleanedModels AS
 (
@@ -359,33 +389,34 @@ CleanedModels AS
         END AS CleanModel
     FROM FinalResult
 ),
+CatalogNormalized AS
+(
+    SELECT CASE WHEN K.ModelKey IN (N'207',N'پژو 207') THEN N'207' ELSE K.ModelKey END AS CarName,
+        K.TrimKey, TRIM(C.CompanyName) AS CompanyName, TRIM(C.CarName) AS CatalogModelName
+    FROM dbo.Catalog C
+    CROSS APPLY (SELECT
+        LOWER(TRIM(REPLACE(TRANSLATE(C.CarName, N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS ModelKey,
+        LOWER(TRIM(REPLACE(TRANSLATE(ISNULL(C.TrimName,N''), N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS TrimKey) K
+    WHERE C.IsDelete = 0 AND K.ModelKey <> N'' AND ISNULL(TRIM(C.CompanyName), N'') <> N''
+),
 CatalogCompanies AS
 (
-    SELECT
-        LOWER(TRIM(REPLACE(TRANSLATE(CarName, N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))) AS CarName,
-        TRIM(CompanyName) AS CompanyName,
-        MIN(TRIM(CarName)) AS CatalogModelName
-    FROM dbo.Catalog
-    WHERE IsDelete = 0
-      AND ISNULL(TRIM(CarName), N'') <> N''
-      AND ISNULL(TRIM(CompanyName), N'') <> N''
-    GROUP BY LOWER(TRIM(REPLACE(TRANSLATE(CarName, N'آيك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'ایک01234567890123456789'), NCHAR(8204), N' '))),
-        TRIM(CompanyName)
+    SELECT CarName, CompanyName, MIN(CatalogModelName) AS CatalogModelName
+    FROM CatalogNormalized GROUP BY CarName, CompanyName
 ),
 CatalogLookup AS
 (
     SELECT CarName,
         STRING_AGG(CAST(CompanyName AS NVARCHAR(MAX)), N'، ') AS CompanyName,
-        CASE WHEN COUNT(*) = 1 THEN MIN(CatalogModelName) END AS CatalogModelName
-    FROM CatalogCompanies
-    GROUP BY CarName
+        MIN(CatalogModelName) AS CatalogModelName
+    FROM CatalogCompanies GROUP BY CarName
 )
 SELECT
     TRIM(CONCAT(F.CleanModel, N' ', F.Trim)) AS [نام خودرو],
     F.Trim AS [تیپ از آرشیو],
     F.Year - 621 AS [سال ساخت شمسی],
     F.Year AS [سال ساخت میلادی],
-    C.CompanyName AS [شرکت],
+    Resolved.CompanyName AS [شرکت],
     F.CleanModel AS Model,
     F.Trim,
     F.Year,
@@ -406,8 +437,12 @@ SELECT
     END AS ReferencePriceToman,
     F.Status,
     Company.CompanyId,
-    C.CompanyName,
-    C.CatalogModelName
+    Resolved.CompanyName AS CompanyName,
+    C.CatalogModelName,
+    F.IndependentSourceCount,
+    F.PeerGroupCount,
+    CAST(F.PeerMinPrice AS DECIMAL(19,3)) AS PeerMinPriceBillion,
+    CAST(F.PeerMaxPrice AS DECIMAL(19,3)) AS PeerMaxPriceBillion
 FROM CleanedModels F
 CROSS APPLY
 (
@@ -419,25 +454,38 @@ CROSS APPLY
 OUTER APPLY
 (
     SELECT CASE WHEN COUNT(DISTINCT B.CompanyName) = 1 THEN MIN(B.CompanyName) END AS CompanyName,
-        CASE WHEN COUNT(*) = 1 THEN MIN(B.CatalogModelName) END AS CatalogModelName
+        CASE WHEN COUNT(*) = 1 THEN MIN(B.CatalogModelName) END AS CatalogModelName,
+        CASE WHEN COUNT(*) = 1 THEN MIN(B.CarName) END AS CatalogKey
     FROM
     (
-        SELECT TOP (1) WITH TIES L.CompanyName, L.CatalogModelName
+        SELECT TOP (1) WITH TIES L.CarName, L.CompanyName, L.CatalogModelName
         FROM CatalogLookup L
         WHERE L.CarName = K.ModelKey
+           OR REPLACE(L.CarName,N' ',N'') = REPLACE(K.ModelKey,N' ',N'')
            OR (LEN(L.CarName) >= 2 AND CHARINDEX(N' ' + L.CarName + N' ', N' ' + K.FullKey + N' ') > 0)
-        ORDER BY CASE WHEN L.CarName = K.ModelKey THEN 0 ELSE 1 END,
-                 LEN(L.CarName) DESC
+        ORDER BY CASE WHEN L.CarName = K.ModelKey THEN 0
+                      WHEN REPLACE(L.CarName,N' ',N'') = REPLACE(K.ModelKey,N' ',N'') THEN 1 ELSE 2 END,
+                 CASE WHEN REPLACE(L.CarName,N' ',N'') = REPLACE(K.ModelKey,N' ',N'') THEN 0 ELSE LEN(L.CarName) END DESC
     ) B
 ) C
+OUTER APPLY
+(
+    -- A shared model can belong to multiple importers; only a unique exact
+    -- catalog trim may resolve the company. Never pick an arbitrary importer.
+    SELECT CASE WHEN COUNT(DISTINCT CN.CompanyName) = 1 THEN MIN(CN.CompanyName) END AS CompanyName
+    FROM CatalogNormalized CN
+    WHERE CN.CarName = C.CatalogKey AND CN.TrimKey <> N''
+      AND CN.TrimKey = F.Trim
+) TrimCompany
+CROSS APPLY (SELECT COALESCE(TrimCompany.CompanyName, C.CompanyName) AS CompanyName) Resolved
 OUTER APPLY
 (
     SELECT MIN(RegisteredCompany.Id) AS CompanyId
     FROM dbo.Companies AS RegisteredCompany
     WHERE RegisteredCompany.IsDelete = 0
-      AND CHARINDEX(N'،', C.CompanyName) = 0
+      AND CHARINDEX(N'،', Resolved.CompanyName) = 0
       AND LOWER(TRANSLATE(TRIM(RegisteredCompany.Name), N'يك', N'یک'))
-        = LOWER(TRANSLATE(TRIM(C.CompanyName), N'يك', N'یک'))
+        = LOWER(TRANSLATE(TRIM(Resolved.CompanyName), N'يك', N'یک'))
 ) AS Company
 ORDER BY F.TotalCount DESC, F.CleanModel, F.Trim, F.Year DESC;
 
