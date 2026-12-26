@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CarShow.BackgroundServices;
+using CarShow.ApplicationService.Services;
+using CarShow.Infrastracture.Repository;
 using CarShow.Domain.Models;
 using CarShow.Infrastracture.Context;
 using Microsoft.Data.SqlClient;
@@ -818,6 +820,119 @@ internal static class ArchiveComparisonChecks
                     c.Name.Contains("سوناتا") && c.CompanyId == null, ct),
                 "Catalog replay: stale prior company is not copied onto a known model with conflicting importer evidence");
         }
+        // Replay the 26 unresolved identities from the post-#235 production report.
+        // Import the real versioned primary catalog and the actual supplemental HTML
+        // through the production importer, not a separately hand-crafted seed.
+        // Price tokens are reconstructed from the approved group prices only; this
+        // is not a replay of the original Telegram message text.
+        await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots; DELETE dbo.Catalog;", ct);
+        async Task<CarShow.ApplicationService.Contract.Dtos.CarDto.CatalogImportResultDto> ImportSeedAsync(string file)
+        {
+            await using var context = new CarShowContext(options);
+            var service = new CatalogImportService(new BaseRepository<long, Car>(context),
+                new BaseRepository<long, Catalog>(context), new BaseRepository<long, Company>(context),
+                new BaseRepository<long, CarModel>(context), new BaseRepository<long, Tip>(context),
+                new UnitOfWork(context), NullLogger<CatalogImportService>.Instance);
+            await using var stream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Seed", file));
+            return await service.ImportAsync(stream, ct);
+        }
+        var originalCatalog = await ImportSeedAsync("CarShow_Final_Trimmed_Cars_Catalog_1405.html");
+        check(originalCatalog.TotalRows == 1644 && originalCatalog.RejectedRows == 0,
+            "Supplement: real primary catalog imported successfully");
+        var supplementCases = new (string Model, string Trim, string Year, string Price, string? Catalog, string? Company)[]
+        {
+            ("پراید وانت جی ایکس", "", "2026", "1770", "151", "سایپا"),
+            ("اریزو 8", "", "2025", "10400", "آریزو 8", "مدیران خودرو"),
+            ("النترا", "فول کرمان", "2025", "9720", "النترا", "KTL"),
+            ("بهمن موتور g9", "", "2024", "10500", "G9", "بهمن موتور"),
+            ("پراید وانت پاششی", "", "2026", "1782", "151", "سایپا"),
+            ("پراید وانت دیلات و پاششی", "", "2026", "1730", "151", "سایپا"),
+            ("تویوتا رافور فلکشیب", "", "2026", "25600", "RAV4", null),
+            ("تویوتا رافور لاکچری", "", "2026", "24500", "RAV4", null),
+            ("تویوتا لوین ساتیار", "", "2025", "9190", "لوین", "ساتیار خودرو آسیا"),
+            ("تیسان", "", "2026", "6050", null, null),
+            ("چانگان cs 55 وارادتی", "", "2024", "8100", "CS55 Plus", "سایپا"),
+            ("چانگان uni t", "", "2026", "10070", "UNI-T", "آرینا درایو"),
+            ("سوناتا", "هرمس", "2025", "15200", "سوناتا", "هرمس خودرو"),
+            ("مزدا ای زد ez60 تو", "", "2026", "20900", "EZ-60", null),
+            ("مزدا ای زد ez60 تو بادمجونی", "", "2026", "20900", "EZ-60", null),
+            ("وایلندر تیتانیوم دو دف ایرتویا با 360 با کارشناسی", "", "2025", "16050", "Wildlander", "ایرتویا"),
+            ("ویتارا", "اتوماتیک", "2008", "3480", null, null),
+            ("کرولا", "الیت", "2025", "8500", "کرولا", null),
+            ("کرولا", "الیت هیبرید یاسین", "2026", "9390", "کرولا", "یاسین موتور"),
+            ("کرولا", "الیت یاسین موتور", "2026", "9600", "کرولا", "یاسین موتور"),
+            ("کرولا کراس", "فیس جدید نامی باپلاک", "2025", "10550", "کرولا کراس", null),
+            ("کمیاب تویوتا ونزا داخل پرتقالی", "", "2025", "18490", "Venza", "ایرتویا"),
+            ("کوییک", "gx", "2026", "1930", "کوییک", null),
+            ("کوییک", "gxr 7", "2026", "2065", "کوییک", null),
+            ("کوییک", "rs 6", "2026", "1968", "کوییک", null),
+            ("کوییک", "اس s", "2026", "1980", "کوییک", null)
+        };
+        foreach (var item in supplementCases)
+            await AddAd(item.Model, item.Trim, item.Year, item.Price);
+        // Negative controls for year-scoped and conflicting company evidence.
+        await AddAd("النترا", "فول کرمان", "2026", "9700");
+        await AddAd("النترا", "فول کرمان هرمس", "2025", "9700");
+        await AddAd("النترا", "ktl", "2025", "9700");
+        var beforeSupplement = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
+        var oldGroups = beforeSupplement.GetProperty("Groups").EnumerateArray().ToArray();
+        JsonElement Lookup(JsonElement[] groups, string model, string trim, string year)
+            => groups.Single(g => g.GetProperty("Model").GetString() == model.Replace('آ', 'ا').ToLowerInvariant() &&
+                g.GetProperty("Trim").GetString() == trim.Replace('آ', 'ا').ToLowerInvariant() &&
+                g.GetProperty("Year").GetInt32().ToString(CultureInfo.InvariantCulture) == year);
+        var oldCases = supplementCases.Select(item => Lookup(oldGroups, item.Model, item.Trim, item.Year)).ToArray();
+        check(oldCases.Length == 26 && oldCases.Count(g => g.GetProperty("CatalogModelName").ValueKind == JsonValueKind.Null) == 13 &&
+              oldCases.All(g => g.GetProperty("CatalogModelName").ValueKind == JsonValueKind.Null ||
+                                g.GetProperty("CompanyId").ValueKind == JsonValueKind.Null),
+            "Supplement: full primary seed reproduces the 26 unresolved production identities");
+        var imported = await ImportSeedAsync("CarShow_Catalog_Supplement_2026-12-26.html");
+        var importedAgain = await ImportSeedAsync("CarShow_Catalog_Supplement_2026-12-26.html");
+        check(imported.TotalRows == 18 && imported.RejectedRows == 0 &&
+              imported.ImportedCars == 18 && importedAgain.TotalRows == 18 &&
+              importedAgain.ExistingCars == 18 && importedAgain.ImportedCars == 0 &&
+              importedAgain.CreatedModels == 0 && importedAgain.CreatedCompanies == 0,
+            "Supplement: startup asset is importable and a second import is idempotent");
+        var afterSupplement = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
+        var supplementGroups = afterSupplement.GetProperty("Groups").EnumerateArray().ToArray();
+        string PriceIdentity(JsonElement group) => string.Join("|", new[] {
+            "Model", "Trim", "Year", "TotalCount", "Status", "ReferencePriceToman", "MinPriceBillion",
+            "MaxPriceBillion", "MedianPriceBillion", "IndependentSourceCount", "PeerGroupCount"
+        }.Select(key => group.GetProperty(key).ToString()));
+        check(oldGroups.Select(PriceIdentity).Order(StringComparer.Ordinal)
+                  .SequenceEqual(supplementGroups.Select(PriceIdentity).Order(StringComparer.Ordinal)) &&
+              beforeSupplement.GetProperty("ReferenceCount").GetInt32() == afterSupplement.GetProperty("ReferenceCount").GetInt32(),
+            "Supplement: every group, price, approval, sample count and year unchanged");
+        foreach (var item in supplementCases)
+        {
+            var group = Lookup(supplementGroups, item.Model, item.Trim, item.Year);
+            var actualModel = group.GetProperty("CatalogModelName").GetString();
+            var actualCompany = group.GetProperty("CompanyName").GetString();
+            check(actualModel == item.Catalog && (item.Company == null
+                ? group.GetProperty("CompanyId").ValueKind == JsonValueKind.Null &&
+                  (actualCompany == null || actualCompany.Contains('،'))
+                : actualCompany == item.Company && group.GetProperty("CompanyId").ValueKind == JsonValueKind.Number),
+                "Supplement: " + item.Model + " " + item.Trim + " => " + (item.Catalog ?? "unresolved") +
+                " / " + (item.Company ?? "unresolved") + " (actual " + actualModel + " / " + actualCompany + ")");
+        }
+        check(Lookup(supplementGroups, "النترا", "فول کرمان", "2026").GetProperty("CompanyId").ValueKind == JsonValueKind.Null &&
+              Lookup(supplementGroups, "النترا", "فول کرمان هرمس", "2025").GetProperty("CompanyId").ValueKind == JsonValueKind.Null &&
+              Lookup(supplementGroups, "النترا", "ktl", "2025").GetProperty("CompanyName").GetString() == "KTL",
+            "Supplement: Elantra KTL hint is year-scoped; conflicting hints remain unresolved");
+        var resultingCases = supplementCases.Select(item => Lookup(supplementGroups, item.Model, item.Trim, item.Year)).ToArray();
+        check(resultingCases.Count(g => g.GetProperty("CatalogModelName").ValueKind != JsonValueKind.Null &&
+                  g.GetProperty("CompanyId").ValueKind == JsonValueKind.Number) == 14 &&
+              resultingCases.Count(g => g.GetProperty("CatalogModelName").ValueKind == JsonValueKind.Null) == 2 &&
+              resultingCases.Count(g => g.GetProperty("CatalogModelName").ValueKind != JsonValueKind.Null &&
+                  g.GetProperty("CompanyId").ValueKind == JsonValueKind.Null) == 10,
+            "Supplement: 14 complete matches, 2 unresolved models and 10 unresolved companies");
+        await using (var context = new CarShowContext(options))
+        {
+            check(await context.Catalog.CountAsync(ct) == 1644 + 18 &&
+                  await context.Cars.CountAsync(c => c.Slug.StartsWith(Car.CatalogSlugPrefix) &&
+                      c.SourceUrl.Contains("32045-mazda-ez-60-new-sale"), ct) == 1,
+                "Supplement: durable catalog rows and source URLs persisted without duplicates");
+        }
+
         beforeSqlFailure = await ReadCarsAsync(options, ct);
 
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
