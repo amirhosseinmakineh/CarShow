@@ -428,8 +428,10 @@ public sealed partial class TelegramScanService
             foreach (var old in existing.OrderByDescending(x => cars.ContainsKey(x.Car.Slug)))
             {
                 ct.ThrowIfCancellationRequested();
-                var protectedByRelationship = old.HasPriceHistory || old.HasOrders;
                 var (metadataSlug, conditionAware) = ReadReferenceSlug(old.Car.Description);
+                // Unknown/manual inventory is not owned by the archive scanner.
+                if (!old.Car.Slug.StartsWith("archive-", StringComparison.Ordinal) && metadataSlug is null)
+                    continue;
                 string[] candidates = cars.ContainsKey(old.Car.Slug) ? new[] { old.Car.Slug }
                     : metadataSlug is not null && cars.ContainsKey(metadataSlug) ? new[] { metadataSlug }
                     : !conditionAware && legacyCandidates.TryGetValue(metadataSlug ?? old.Car.Slug, out var matches)
@@ -452,21 +454,14 @@ public sealed partial class TelegramScanService
                     // An inactive legacy record may have been retired by a
                     // previous split. It must not be reattached when one of the
                     // new condition groups disappears in a later scan.
-                    if (protectedByRelationship && candidates.Length == 1 &&
+                    if (candidates.Length == 1 &&
                         (conditionAware || (old.Car.IsReferenceApproved && !old.Car.IsDelete)))
                         active = reused.TryAdd(slug, old.Car);
                 }
 
-                if (protectedByRelationship)
-                {
-                    old.Car.IsReferenceApproved = active;
-                    old.Car.IsDelete = !active;
-                    retained.Add(new RetainedCar(old.Car.Id, old.HasPriceHistory, old.HasOrders, active));
-                }
-                else
-                {
-                    removable.Add(old.Car);
-                }
+                old.Car.IsReferenceApproved = active;
+                old.Car.IsDelete = !active;
+                retained.Add(new RetainedCar(old.Car.Id, old.HasPriceHistory, old.HasOrders, active));
             }
 
             foreach (var (slug, previous) in reused)
@@ -727,6 +722,8 @@ public sealed partial class TelegramScanService
             using var document = JsonDocument.Parse(description);
             var root = document.RootElement;
             if (root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("Type", out var type) && type.ValueKind == JsonValueKind.String &&
+                type.GetString() == "TelegramPriceReference" &&
                 root.TryGetProperty("ModelName", out var model) && model.ValueKind == JsonValueKind.String &&
                 root.TryGetProperty("TipName", out var trim) && trim.ValueKind == JsonValueKind.String &&
                 root.TryGetProperty("Year", out var year) && year.ValueKind is JsonValueKind.String or JsonValueKind.Number)
