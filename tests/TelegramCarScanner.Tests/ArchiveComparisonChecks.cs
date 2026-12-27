@@ -277,6 +277,7 @@ internal static class ArchiveComparisonChecks
         var a = Sample("207", "دنده پانا", 4m);
         var b = Sample("پژو ۲۰۷", "دستی پانوراما", 4.04m, count: 3);
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b }).Rows.Single() == b, "Phase 3: strongest compatible reference");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a with { ReferencePriceBillion=3.00051m, MinPriceBillion=3.00051m, MaxPriceBillion=3.00051m }, b with { ReferencePriceBillion=3.04560m, MinPriceBillion=3.04560m, MaxPriceBillion=3.04560m } }).Rows.Count == 2, "22.11: raw spread above 1.5 percent is not rounded into acceptance");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a with { CompanyId=1, CompanyName="Alias A" }, b with { CompanyId=1, CompanyName="Alias B" } }).Rows.Count == 1, "22.1: same catalog company ID consolidates label variants");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { ReferencePriceBillion=4.06m, MinPriceBillion=4.06m, MaxPriceBillion=4.06m } }).Rows.Count == 2, "Phase 3: exact 1.5 percent stays separate");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { Year=2025 } }).Rows.Count == 2, "Phase 3: year preserved");
@@ -360,16 +361,17 @@ internal static class ArchiveComparisonChecks
                 Id bigint IDENTITY PRIMARY KEY,
                 ChannelUsername nvarchar(128) NOT NULL,
                 TelegramMessageId bigint NOT NULL,
+                PublishedAt datetimeoffset NOT NULL,
                 CollectedAt datetimeoffset NOT NULL,
                 Metadata nvarchar(max) NULL
             );
             """, ct);
         await ExecuteAsync(sqlConnection, "INSERT dbo.Catalog (CompanyName, CarName, TrimName, IsDelete) VALUES (N'ایران خودرو', N'دنا', N'اتومات', 0), (N'ایران خودرو', N'دنا', N'دنده', 0);", ct);
-        var baseTime = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var baseTime = DateTimeOffset.UtcNow.AddMinutes(-10);
         long id = 0;
 
         async Task AddAd(string model, string trim, string year, string price, string? text = null,
-            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual", bool priceEvidence = true, string? blockEvidence = null, string channel = "test")
+            long? messageId = null, int seconds = 0, bool isSale = true, int version = 2, string condition = "Zero", int? mileage = null, string transmission = "Manual", bool priceEvidence = true, string? blockEvidence = null, string channel = "test", DateTimeOffset? publishedAt = null)
         {
             var currentId = ++id;
             var metadata = JsonSerializer.Serialize(new
@@ -380,11 +382,12 @@ internal static class ArchiveComparisonChecks
             });
             await using var command = sqlConnection.CreateCommand();
             command.CommandText = """
-                INSERT dbo.TelegramRawArchiveSnapshots (ChannelUsername, TelegramMessageId, CollectedAt, Metadata)
-                VALUES (@channel, @id, @collected, @metadata);
+                INSERT dbo.TelegramRawArchiveSnapshots (ChannelUsername, TelegramMessageId, PublishedAt, CollectedAt, Metadata)
+                VALUES (@channel, @id, @published, @collected, @metadata);
                 """;
             command.Parameters.Add("@channel", SqlDbType.NVarChar, 128).Value = channel;
             command.Parameters.Add("@id", SqlDbType.BigInt).Value = messageId ?? currentId;
+            command.Parameters.Add("@published", SqlDbType.DateTimeOffset).Value = publishedAt ?? baseTime;
             command.Parameters.Add("@collected", SqlDbType.DateTimeOffset).Value = baseTime.AddSeconds(seconds);
             command.Parameters.Add("@metadata", SqlDbType.NVarChar, -1).Value = metadata;
             await command.ExecuteNonQueryAsync(ct);
@@ -662,6 +665,7 @@ internal static class ArchiveComparisonChecks
         await AddAd("Archive model", "base trim extra", "2026", "3030");
         await AddAd("Archive model", "base trim different", "2026", "4000");
         await AddAd("Unknown model", "Unknown trim extra", "2026", "2500");
+        await AddAd("Archive model", "base trim", "2026", "9000", publishedAt: baseTime.AddDays(-2));
         await using (var identityCommand = sqlConnection.CreateCommand())
         {
             identityCommand.CommandText = sql;
@@ -672,13 +676,14 @@ internal static class ArchiveComparisonChecks
                     reader.GetString(reader.GetOrdinal("Trim")),
                     reader.GetString(reader.GetOrdinal("Status")),
                     reader.GetInt32(reader.GetOrdinal("TotalCount"))));
-            check(identityRows.Count == 7 &&
+            check(identityRows.Count == 8 &&
                 identityRows.Count(x => x == ("207", "اتوماتیک فلز", "Approved", 1)) == 2 &&
                 identityRows.Contains(("207", "دنده فلز", "Approved", 1)) &&
                 identityRows.Contains(("unknown model", "unknown trim extra", "Approved", 1)) &&
-                identityRows.Contains(("archive model", "base trim", "Approved", 4)) &&
+                identityRows.Contains(("archive model", "base trim", "Approved", 3)) &&
+                identityRows.Contains(("archive model", "base trim extra", "Approved", 1)) &&
                 identityRows.Contains(("archive model", "base trim different", "Approved", 1)),
-                "Catalog identity merges suffix variants without mixing zero and used conditions, and preserves distinct trims and unknown models");
+                "22.3/22.10: exclude stale ads, merge delivery suffixes only, preserve distinct trims and conditions");
         }
         // Regression: a fake 99-billion price copied from a mobile number
         // must not poison a legitimate 4.2-billion price group.
