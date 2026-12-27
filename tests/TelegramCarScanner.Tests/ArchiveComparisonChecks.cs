@@ -11,12 +11,59 @@ using CarShow.Infrastracture.Context;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Configuration;
 
 internal static class ArchiveComparisonChecks
 {
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        // 21.5: reviewed identities from the 27 December production scan (not raw ad text).
+        var knownGearboxes = new (string Model, string Trim, int Year, string Type)[]
+        {
+            ("اریزو 8", "", 2025, "Automatic"), ("آریزو۸", "", 2025, "Automatic"),
+            ("النترا", "فول کرمان", 2025, "Automatic"), ("اکلیپس داخل", "", 2025, "Automatic"),
+            ("بهمن موتور g9", "", 2024, "Automatic"), ("تالیسمان", "e3 بژ", 2017, "Automatic"),
+            ("تویوتا رافور فلکشیب", "", 2026, "Automatic"), ("تویوتا رافور لاکچری", "", 2026, "Automatic"),
+            ("تویوتا لوین ساتیار", "", 2025, "Automatic"), ("تویوتا لوین معین", "", 2024, "Automatic"),
+            ("تویوتا کرولا الیت ایرتویا", "", 2025, "Automatic"), ("تیسان", "", 2026, "Automatic"),
+            ("تیگو 7 پرومکس دو دف", "", 2026, "Automatic"), ("جک j7", "", 2024, "Automatic"),
+            ("جک sr3", "", 2026, "Automatic"), ("جک تی 8 kmc t8", "", 2023, "Manual"),
+            ("جک کی ام سی kmc t8", "", 2023, "Manual"), ("کی ام سی t8", "", 2023, "Manual"),
+            ("جی سون j7", "", 2025, "Automatic"), ("چانگان cs 55 وارادتی", "", 2024, "Automatic"),
+            ("چانگان uni t", "", 2026, "Automatic"), ("دیگینیتی پرایم داخل مارون", "", 2025, "Automatic"),
+            ("سوناتا", "هرمس", 2025, "Automatic"), ("فونیکس fx", "", 2024, "Automatic"),
+            ("فونیکس fx", "", 2026, "Automatic"), ("فونیکس fx برقی", "", 2026, "SingleSpeed"),
+            ("فیدلیتی", "پرایم 5 نفره 10 پر", 2023, "Automatic"),
+            ("فیدلیتی", "پرستیژ 7نفره داخل", 2026, "Automatic"), ("لوکانو l8", "", 2025, "Automatic"),
+            ("مزدا ای زد ez60 تو", "", 2026, "SingleSpeed"), ("مزدا ای زد ez60 تو بادمجونی", "", 2026, "SingleSpeed"),
+            ("هایما s7 پرو", "", 2025, "Automatic"), ("هایما اس 8", "", 2026, "Automatic"),
+            ("وایلندر تیتانیوم دو دف ایرتویا با 360 با کارشناسی", "", 2025, "Automatic"),
+            ("کرولا", "الیت", 2025, "Automatic"), ("کرولا", "الیت هیبرید یاسین", 2026, "Automatic"),
+            ("کرولا", "الیت یاسین موتور", 2026, "Automatic"),
+            ("کرولا کراس", "فیس جدید نامی باپلاک", 2025, "Automatic"),
+            ("کمیاب تویوتا ونزا داخل پرتقالی", "", 2025, "Automatic")
+        };
+        foreach (var item in knownGearboxes)
+            check(ReferenceTransmissionResolver.Resolve(item.Model, item.Trim, item.Year, 0, 0, 0) ==
+                (item.Type, "ModelSpecification"), "21.5 specification replay: " + item.Model + " " + item.Trim + " " + item.Year);
+        foreach (var item in new[] {
+            ("سراتو", "اپشنال", 2018), ("ویتارا", "", 2008), ("کرولا", "", 2025),
+            ("تارا", "v4", 2026), ("تیسان", "t9", 2026), ("تیسان", "", 2025),
+            ("کی ام سی t80", "", 2023), ("کی ام سی t8", "", 2026), ("النترا", "فول کرمان هرمس", 2025)
+        })
+            check(ReferenceTransmissionResolver.Resolve(item.Item1, item.Item2, item.Item3, 0, 0, 0) ==
+                ("Unknown", "Unknown"), "21.5 ambiguous or unreviewed variant: " + item.Item1 + " " + item.Item2);
+        check(ReferenceTransmissionResolver.Resolve("اریزو 8", "", 2025, 0, 1, 0) == ("Manual", "ArchiveEvidence"),
+            "21.5 explicit archive evidence overrides model fallback");
+        check(ReferenceTransmissionResolver.Resolve("اریزو 8", "", 2025, 1, 1, 0) == ("Unknown", "Conflict"),
+            "21.5 conflicting eligible advertisements cannot be inferred");
+        check(ReferenceTransmissionResolver.Resolve("اریزو 8", "", 2025, 0, 0, 1) == ("Unknown", "Conflict"),
+            "21.5 conflicting block cannot be inferred");
+        check(ReferenceTransmissionResolver.Combine(new[] {
+            new ArchiveComparisonResult { Transmission = "Automatic", TransmissionSource = "ModelSpecification" },
+            new ArchiveComparisonResult { Transmission = "Manual", TransmissionSource = "ArchiveEvidence" }
+        }) == ("Unknown", "Conflict"), "21.5 secondary identity conflict is preserved");
         var usedFacts = ParserService.ExtractArchiveFacts("207 اتومات TU5\n۳۷ تا کار");
         check(usedFacts.Transmission == "Automatic" && usedFacts.Engine == "TU5" && usedFacts.Condition == "Used" && usedFacts.Mileage == 37, "Archive facts: explicit gearbox engine and mileage");
         check(ParserService.ExtractArchiveFacts("دیگنیتی\nکارکرد ۵/۰۰۰").Mileage == 5000, "Archive facts: grouped mileage");
@@ -976,6 +1023,65 @@ internal static class ArchiveComparisonChecks
                   await context.Cars.CountAsync(c => c.Slug.StartsWith(Car.CatalogSlugPrefix) &&
                       c.SourceUrl.Contains("32045-mazda-ez-60-new-sale"), ct) == 1,
                 "Supplement: durable catalog rows and source URLs persisted without duplicates");
+        }
+
+        // 21.5: run the SQL, scanner, persistence and public DTO together on a fresh replay.
+        await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
+        await AddAd("اریزو 8", "", "2025", "10400", transmission: "Unknown");
+        await AddAd("اریزو 8", "", "2025", "10450", transmission: "Unknown");
+        await AddAd("کی ام سی t8", "", "2023", "3400", transmission: "Unknown");
+        await AddAd("فونیکس fx برقی", "", "2026", "4500", transmission: "Unknown");
+        await AddAd("سراتو", "اپشنال", "2018", "3500", transmission: "Unknown");
+        await AddAd("النترا", "فول کرمان", "2025", "9700", transmission: "Unknown",
+            blockEvidence: "النترا فول کرمان اتومات دنده دستی قیمت 9700");
+        await AddAd("ویتارا", "اتوماتیک", "2008", "3480", transmission: "Automatic");
+        var gearboxScan = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
+        var gearboxGroups = gearboxScan.GetProperty("Groups").EnumerateArray().ToArray();
+        JsonElement GearboxGroup(string model) => gearboxGroups.Single(x => x.GetProperty("Model").GetString() == model);
+        bool GearboxIs(string model, string transmission, string source) =>
+            GearboxGroup(model).GetProperty("Transmission").GetString() == transmission &&
+            GearboxGroup(model).GetProperty("TransmissionSource").GetString() == source;
+        check(GearboxIs("اریزو 8", "Automatic", "ModelSpecification") &&
+            GearboxGroup("اریزو 8").GetProperty("ReferencePriceToman").GetInt64() == 10425000000L &&
+            GearboxGroup("اریزو 8").GetProperty("TotalCount").GetInt32() == 2,
+            "21.5 SQL fallback preserves exact average price and sample count");
+        check(GearboxIs("کی ام سی t8", "Manual", "ModelSpecification"), "21.5 SQL manual pickup");
+        check(GearboxIs("فونیکس fx برقی", "SingleSpeed", "ModelSpecification"), "21.5 SQL electric reduction gear");
+        check(GearboxIs("سراتو", "Unknown", "Unknown"), "21.5 SQL ambiguous Cerato");
+        check(GearboxIs("النترا", "Unknown", "Conflict") &&
+            GearboxGroup("النترا").GetProperty("UnresolvedTransmissionEvidenceCount").GetInt32() == 1,
+            "21.5 SQL conflicting block prevents automatic fallback");
+        check(GearboxIs("ویتارا", "Automatic", "ArchiveEvidence"), "21.5 SQL explicit evidence survives");
+        check(gearboxScan.GetProperty("References").EnumerateArray().All(x => x.TryGetProperty("Transmission", out _)),
+            "21.5 scan references include transmission");
+        await using (var context = new CarShowContext(options))
+        {
+            var cars = await context.Cars.Where(x => x.IsReferenceApproved && !x.IsDelete).ToListAsync(ct);
+            var expected = new Dictionary<string, string> { ["اریزو 8"] = "Automatic", ["کی ام سی t8"] = "Manual",
+                ["فونیکس fx برقی"] = "SingleSpeed", ["سراتو"] = "Unknown", ["النترا"] = "Unknown", ["ویتارا"] = "Automatic" };
+            foreach (var car in cars)
+            {
+                using var metadata = JsonDocument.Parse(car.Description);
+                var identity = metadata.RootElement.GetProperty("IdentityModel").GetString()!;
+                if (expected.TryGetValue(identity, out var type))
+                    check(metadata.RootElement.GetProperty("Transmission").GetString() == type,
+                        "21.5 persistent reference metadata: " + identity);
+            }
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                { ["ConnectionStrings:CarShow"] = sqlConnection.ConnectionString }).Build();
+            var service = new CarService(new BaseRepository<long, Car>(context), new BaseRepository<long, Tip>(context),
+                new BaseRepository<long, CarModel>(context), new BaseRepository<long, Company>(context), configuration);
+            var publicRows = await service.GetAllCars(null, null, null, 100, 0);
+            check(publicRows.Any(x => x.Transmission == "Manual" && x.TransmissionSource == "ModelSpecification") &&
+                  publicRows.Any(x => x.Transmission == "Automatic" && x.TransmissionSource == "ModelSpecification"),
+                "21.5 public listing includes saved manual and automatic evidence");
+            var electricCar = cars.Single(x =>
+            {
+                using var metadata = JsonDocument.Parse(x.Description);
+                return metadata.RootElement.GetProperty("IdentityModel").GetString() == "فونیکس fx برقی";
+            });
+            var detail = JsonSerializer.SerializeToElement(await service.GetCarDetail(electricCar.Id));
+            check(detail.ToString().Contains("SingleSpeed", StringComparison.Ordinal), "21.5 detail endpoint includes electric gearbox");
         }
 
         beforeSqlFailure = await ReadCarsAsync(options, ct);
