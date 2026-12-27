@@ -277,6 +277,8 @@ public sealed partial class TelegramScanService
             // Keep the strongest existing reference; do not invent sample counts or double-count overlapping ads.
             var winner = items.OrderByDescending(x => x.ValidCount).ThenBy(x => x.ReferencePriceBillion)
                 .ThenBy(x => x.Model, StringComparer.Ordinal).ThenBy(x => x.Trim, StringComparer.Ordinal).First();
+            var gearbox = ReferenceTransmissionResolver.Combine(items);
+            winner = winner with { Transmission = gearbox.Transmission, TransmissionSource = gearbox.Source };
             output.Add(winner);
             decisions.Add(new(group.Key.Identity, items.Count, "Consolidated", "StrongestExistingReference", items, new[] { winner }, spread));
         }
