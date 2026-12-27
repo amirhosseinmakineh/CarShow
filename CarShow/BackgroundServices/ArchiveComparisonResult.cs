@@ -19,6 +19,11 @@ public sealed record ArchiveComparisonResult
     public long? ReferencePriceToman { get; init; }
     public string Status { get; init; } = string.Empty;
     public int IndependentSourceCount { get; init; }
+    public int AutomaticCount { get; init; }
+    public int ManualCount { get; init; }
+    public int UnresolvedTransmissionEvidenceCount { get; init; }
+    public string Transmission { get; init; } = "Unknown";
+    public string TransmissionSource { get; init; } = "Unknown";
     public int PeerGroupCount { get; init; }
     public decimal? PeerMinPriceBillion { get; init; }
     public decimal? PeerMaxPriceBillion { get; init; }
