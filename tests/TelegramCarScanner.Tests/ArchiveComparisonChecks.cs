@@ -19,27 +19,27 @@ internal static class ArchiveComparisonChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         // 21.4: body-paint evidence belongs to one vehicle block, not to the catalog identity.
-        var painted = ReferenceColorResolver.ResolveEvidence("مزدا EZ60 بادمجانی مدل 1405\\nقیمت 20000");
+        var painted = ReferenceColorResolver.ResolveEvidence("مزدا EZ60 بادمجانی مدل 1405\nقیمت 20000");
         check(painted.Color == "بادمجانی" && painted.Source == "ArchiveEvidence",
             "21.4 header paint extracted from the specific vehicle");
         check(ReferenceColorResolver.StripIdentityColor("مزدا ez60 بادمجانی") == "مزدا ez60",
             "21.4 paint is not a technical trim");
-        check(ReferenceColorResolver.ResolveEvidence("مزدا ez60\\nرنگ داخل: مشکی\\nقیمت 20000").Source == "DefaultWhite",
+        check(ReferenceColorResolver.ResolveEvidence("مزدا ez60\nرنگ داخل: مشکی\nقیمت 20000").Source == "DefaultWhite",
             "21.4 cabin color never becomes body paint");
-        check(ReferenceColorResolver.ResolveEvidence("مزدا ez60\\nبدون رنگ\\nقیمت 20000").Source == "DefaultWhite",
+        check(ReferenceColorResolver.ResolveEvidence("مزدا ez60\nبدون رنگ\nقیمت 20000").Source == "DefaultWhite",
             "21.4 accident free phrase is not a paint color");
-        check(ReferenceColorResolver.ResolveEvidence("مزدا ez60\\nرنگ بدنه: سفید صدفی").Color == "سفید صدفی",
+        check(ReferenceColorResolver.ResolveEvidence("مزدا ez60\nرنگ بدنه: سفید صدفی").Color == "سفید صدفی",
             "21.4 compound pearl white");
-        check(ReferenceColorResolver.ResolveEvidence("پژو 207\\nقیمت 3000").Color == "سفید",
+        check(ReferenceColorResolver.ResolveEvidence("پژو 207\nقیمت 3000").Color == "سفید",
             "21.4 missing paint defaults to white");
         var multiPaint = ReferenceColorResolver.ResolveEvidence(
-            "خودرو الف\\nرنگ: سفید\\nقیمت 3000" + '\\u001f' + "خودرو الف\\nرنگ: مشکی\\nقیمت 3010");
+            "خودرو الف\nرنگ: سفید\nقیمت 3000" + '\u001f' + "خودرو الف\nرنگ: مشکی\nقیمت 3010");
         check(multiPaint.Color == "چند رنگ" && multiPaint.AvailableColors.Length == 2,
             "21.4 multiple genuine ad colors never collapse to arbitrary white");
         check(ReferenceColorResolver.Combine(new[] { multiPaint,
-            ReferenceColorResolver.ResolveEvidence("خودرو ب\\nقیمت 2900") }).AvailableColors.Length == 2,
+            ReferenceColorResolver.ResolveEvidence("خودرو ب\nقیمت 2900") }).AvailableColors.Length == 2,
             "21.4 default-white advertisements cannot invent an observed color");
-        var paintedParser = ParserService.ExtractArchive("مزدا EZ60 بادمجانی مدل 1405\\n20000").Vehicles;
+        var paintedParser = ParserService.ExtractArchive("مزدا EZ60 بادمجانی مدل 1405\n20000").Vehicles;
         check(paintedParser.Count == 1 && !paintedParser[0].DisplayName!.Contains("بادمجانی")
             && paintedParser[0].BlockEvidence!.Contains("بادمجانی"),
             "21.4 parser removes paint only from identity, preserving ad evidence");
@@ -1139,13 +1139,13 @@ internal static class ArchiveComparisonChecks
         // 21.4: verify real SQL aggregation, unchanged reference pricing and public API persistence.
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         await AddAd("مزدا ez60", "بادمجانی", "2026", "20900",
-            blockEvidence: "مزدا ez60 بادمجانی مدل 2026\\nقیمت 20900");
+            blockEvidence: "مزدا ez60 بادمجانی مدل 2026\nقیمت 20900");
         await AddAd("مزدا ez60", "", "2026", "20900",
-            blockEvidence: "مزدا ez60\\nرنگ: سفید\\nقیمت 20900");
+            blockEvidence: "مزدا ez60\nرنگ: سفید\nقیمت 20900");
         await AddAd("مزدا ez60", "", "2026", "20900",
-            blockEvidence: "مزدا ez60\\nرنگ داخل: مشکی\\nقیمت 20900");
+            blockEvidence: "مزدا ez60\nرنگ داخل: مشکی\nقیمت 20900");
         await AddAd("خودرو بی رنگ", "نسخه", "2026", "3300",
-            blockEvidence: "خودرو بی رنگ نسخه\\nقیمت 3300");
+            blockEvidence: "خودرو بی رنگ نسخه\nقیمت 3300");
         var colorScan = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
         var colorGroups = colorScan.GetProperty("Groups").EnumerateArray().ToArray();
         var mazdaPaint = colorGroups.Single(x => x.GetProperty("Model").GetString() == "مزدا ez60");
