@@ -1174,9 +1174,10 @@ internal static class ArchiveComparisonChecks
             var list = await service.GetAllCars(null, null, null, 100, 0);
             check(list.Any(x => x.Color == "چند رنگ" && x.AvailableColors?.Length == 2),
                 "21.4 public list API exposes observed colors");
-            var detail = JsonSerializer.SerializeToElement(await service.GetCarDetail(car.Id));
-            check(detail.ToString().Contains("بادمجانی", StringComparison.Ordinal) &&
-                  detail.ToString().Contains("سفید", StringComparison.Ordinal),
+            var detail = await service.GetCarDetail(car.Id);
+            check(detail.IsSuccess && detail.Data.AvailableColors?.Contains("بادمجانی") == true &&
+                  detail.Data.AvailableColors?.Contains("سفید") == true &&
+                  detail.Data.ColorSource == "MultipleColors",
                 "21.4 detail API exposes available paint choices");
         }
 
