@@ -275,6 +275,10 @@ namespace CarShow.ApplicationService.Services
                             Description = car.Description,
                             Transmission = root.TryGetProperty("Transmission", out var gearbox) && gearbox.ValueKind == JsonValueKind.String ? gearbox.GetString() : null,
                             TransmissionSource = root.TryGetProperty("TransmissionSource", out var gearboxSource) && gearboxSource.ValueKind == JsonValueKind.String ? gearboxSource.GetString() : null,
+                            Color = root.TryGetProperty("Color", out var bodyColor) && bodyColor.ValueKind == JsonValueKind.String ? bodyColor.GetString() : null,
+                            ColorSource = root.TryGetProperty("ColorSource", out var colorSource) && colorSource.ValueKind == JsonValueKind.String ? colorSource.GetString() : null,
+                            AvailableColors = root.TryGetProperty("AvailableColors", out var availableColors) && availableColors.ValueKind == JsonValueKind.Array
+                                ? availableColors.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray() : null,
                             SourceUrl = car.SourceUrl,
                             LastUpdated = car.LastUpdated,
                         });
@@ -543,6 +547,23 @@ namespace CarShow.ApplicationService.Services
             return string.IsNullOrWhiteSpace(value) ? null : value;
         }
 
+        private static string[]? ReferenceColorArray(string description)
+        {
+            if (string.IsNullOrWhiteSpace(description)) return null;
+            try
+            {
+                using var document = JsonDocument.Parse(description);
+                var root = document.RootElement;
+                if (root.ValueKind == JsonValueKind.Object &&
+                    root.TryGetProperty("Type", out var type) && type.GetString() == "TelegramPriceReference" &&
+                    root.TryGetProperty("AvailableColors", out var colors) && colors.ValueKind == JsonValueKind.Array)
+                    return colors.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String)
+                        .Select(x => x.GetString()!).ToArray();
+            }
+            catch (JsonException) { }
+            return null;
+        }
+
         public async Task<Result<CarDto>> GetCarDetail(long carId)
         {
             var car = await carRepository.GetAll()
@@ -588,7 +609,10 @@ namespace CarShow.ApplicationService.Services
                 tipName = car.Tip?.Name ?? ReadReferenceField(car.Description, "TipName"),
                 StartDate = ReadReferenceField(car.Description, "Year"),
                 Transmission = ReferenceOptionalField(car.Description, "Transmission"),
-                TransmissionSource = ReferenceOptionalField(car.Description, "TransmissionSource")
+                TransmissionSource = ReferenceOptionalField(car.Description, "TransmissionSource"),
+                Color = ReferenceOptionalField(car.Description, "Color"),
+                ColorSource = ReferenceOptionalField(car.Description, "ColorSource"),
+                AvailableColors = ReferenceColorArray(car.Description)
             };
 
             if (string.IsNullOrWhiteSpace(result.ImageName))

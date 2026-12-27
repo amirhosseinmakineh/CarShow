@@ -201,6 +201,14 @@ CROSS APPLY (SELECT
     CAST(CASE WHEN Year IS NULL OR Year > YEAR(SYSUTCDATETIME()) + 1 THEN 1 ELSE 0 END AS bit) AS InvalidYear
 ) F;
 
+-- Color words in historical archive identity labels are paint, not trim or model.
+-- Preserve the raw per-vehicle BlockEvidence independently for paint extraction.
+UPDATE V SET Model = Paintless.Model, Trim = Paintless.Trim
+FROM #Validation V
+CROSS APPLY (SELECT
+    TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + COALESCE(V.Model, N'') + N' ', N' سفید صدفی ', N' '), N' نوک مدادی ', N' '), N' نقره ای ', N' '), N' نقره‌ای ', N' '), N' قهوه ای ', N' '), N' قهوه‌ای ', N' '), N' سرمه ای ', N' '), N' سرمه‌ای ', N' '), N' سفید ', N' '), N' مشکی ', N' '), N' سیاه ', N' '), N' طوسی ', N' '), N' خاکستری ', N' '), N' بادمجانی ', N' '), N' قرمز ', N' '), N' زرشکی ', N' '), N' آبی ', N' '), N' سبز ', N' '), N' زرد ', N' '), N' طلایی ', N' '), N' کرم ', N' '), N' نارنجی ', N' '), N' بنفش ', N' '), N' صدفی ', N' '), N' دلفینی ', N' '), N' رنگ ', N' '), N' بدنه ', N' '), N'  ', N' '), N'  ', N' ')) AS Model,
+    TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + COALESCE(V.Trim, N'') + N' ', N' سفید صدفی ', N' '), N' نوک مدادی ', N' '), N' نقره ای ', N' '), N' نقره‌ای ', N' '), N' قهوه ای ', N' '), N' قهوه‌ای ', N' '), N' سرمه ای ', N' '), N' سرمه‌ای ', N' '), N' سفید ', N' '), N' مشکی ', N' '), N' سیاه ', N' '), N' طوسی ', N' '), N' خاکستری ', N' '), N' بادمجانی ', N' '), N' قرمز ', N' '), N' زرشکی ', N' '), N' آبی ', N' '), N' سبز ', N' '), N' زرد ', N' '), N' طلایی ', N' '), N' کرم ', N' '), N' نارنجی ', N' '), N' بنفش ', N' '), N' صدفی ', N' '), N' دلفینی ', N' '), N' رنگ ', N' '), N' بدنه ', N' '), N'  ', N' '), N'  ', N' ')) AS Trim) Paintless;
+
 WITH Duplicates AS (
     SELECT IsDuplicate, ROW_NUMBER() OVER (PARTITION BY Model, Trim, Year, PriceBillion,
         COALESCE(NULLIF(BlockEvidence,N''),OriginalText) ORDER BY NotAvailable, IsUsed, InvalidIdentity, InvalidPrice, InvalidYear, ConditionUnconfirmed, Id, VehicleIndex) AS DuplicateRank
@@ -246,7 +254,7 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
             THEN CONCAT(Trim, N' دنده')
         ELSE Trim END) AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim,
-    Year, PriceBillion, ChannelUsername, Transmission,
+    Year, PriceBillion, ChannelUsername, Transmission, BlockEvidence,
     CASE WHEN ISNULL(Transmission, 'Unknown') NOT IN ('Automatic','Manual')
          AND (Evidence.TextValue LIKE N'%اتومات%' OR Evidence.TextValue LIKE N'% اتو %'
               OR Evidence.TextValue LIKE N'%خودکار%' OR Evidence.TextValue LIKE N'%دنده%'
@@ -374,7 +382,7 @@ WITH IdentityResolved AS
 (
     SELECT E.Model,
         COALESCE(Match.TrimKey, E.Trim) AS Trim,
-        E.Year, E.PriceBillion, E.ChannelUsername, E.Transmission, E.UnresolvedTransmissionEvidence
+        E.Year, E.PriceBillion, E.ChannelUsername, E.Transmission, E.UnresolvedTransmissionEvidence, E.BlockEvidence
     FROM #Eligible E
     OUTER APPLY
     (
@@ -430,6 +438,7 @@ PriceStatistics AS
         SUM(CASE WHEN Transmission = 'Automatic' THEN 1 ELSE 0 END) AS AutomaticCount,
         SUM(CASE WHEN Transmission = 'Manual' THEN 1 ELSE 0 END) AS ManualCount,
         SUM(UnresolvedTransmissionEvidence) AS UnresolvedTransmissionEvidenceCount,
+        STRING_AGG(CAST(NULLIF(BlockEvidence, N'') AS NVARCHAR(MAX)), NCHAR(31)) AS ColorEvidence,
         MIN(PriceBillion) AS MinPrice,
         MAX(PriceBillion) AS MaxPrice,
         AVG(PriceBillion) AS AveragePrice,
@@ -522,6 +531,7 @@ SELECT
     C.CatalogModelName,
     F.IndependentSourceCount,
     F.AutomaticCount, F.ManualCount, F.UnresolvedTransmissionEvidenceCount,
+    F.ColorEvidence,
     F.PeerGroupCount,
     CAST(F.PeerMinPrice AS DECIMAL(19,3)) AS PeerMinPriceBillion,
     CAST(F.PeerMaxPrice AS DECIMAL(19,3)) AS PeerMaxPriceBillion

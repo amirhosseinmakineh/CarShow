@@ -39,6 +39,7 @@ public sealed partial class TelegramScanService
 
         var results = new List<ArchiveComparisonResult>();
         await using var reader = await command.ExecuteReaderAsync(CommandBehavior.Default, ct);
+        var paintEvidenceColumn = reader.GetOrdinal("ColorEvidence");
         var companyId = reader.GetOrdinal(nameof(ArchiveComparisonResult.CompanyId));
         var companyName = reader.GetOrdinal(nameof(ArchiveComparisonResult.CompanyName));
         var catalogModelName = reader.GetOrdinal(nameof(ArchiveComparisonResult.CatalogModelName));
@@ -85,7 +86,9 @@ public sealed partial class TelegramScanService
             };
             var gearbox = ReferenceTransmissionResolver.Resolve(row.Model, row.Trim, row.Year,
                 row.AutomaticCount, row.ManualCount, row.UnresolvedTransmissionEvidenceCount);
-            results.Add(row with { Transmission = gearbox.Transmission, TransmissionSource = gearbox.Source });
+            var paint = ReferenceColorResolver.ResolveEvidence(reader.IsDBNull(paintEvidenceColumn) ? null : reader.GetString(paintEvidenceColumn));
+            results.Add(row with { Transmission = gearbox.Transmission, TransmissionSource = gearbox.Source,
+                Color = paint.Color, ColorSource = paint.Source, AvailableColors = paint.AvailableColors });
         }
         var validation = new List<Dictionary<string, object?>>();
         if (!await reader.NextResultAsync(ct)) throw new InvalidOperationException("Missing validation report.");
@@ -201,6 +204,9 @@ public sealed partial class TelegramScanService
                 x.ReferencePriceBillion,
                 x.Transmission,
                 x.TransmissionSource,
+                x.Color,
+                x.ColorSource,
+                x.AvailableColors,
                 EvidenceLevel = x.ValidCount == 1 ? "SingleSample" : "MultipleSamples",
                 x.IndependentSourceCount,
                 x.PeerGroupCount,
@@ -278,7 +284,15 @@ public sealed partial class TelegramScanService
             var winner = items.OrderByDescending(x => x.ValidCount).ThenBy(x => x.ReferencePriceBillion)
                 .ThenBy(x => x.Model, StringComparer.Ordinal).ThenBy(x => x.Trim, StringComparer.Ordinal).First();
             var gearbox = ReferenceTransmissionResolver.Combine(items);
-            winner = winner with { Transmission = gearbox.Transmission, TransmissionSource = gearbox.Source };
+            var paint = ReferenceColorResolver.Combine(items.Select(x =>
+                new ReferenceColorResolver.ColorResult(x.Color, x.ColorSource, x.AvailableColors)));
+            // Retain the winning record's original color array when consensus is unchanged.
+            // Replacing an equal array changes C# record reference equality for audit consumers.
+            var combinedColors = paint.Color == winner.Color && paint.Source == winner.ColorSource &&
+                                 paint.AvailableColors.SequenceEqual(winner.AvailableColors)
+                ? winner.AvailableColors : paint.AvailableColors;
+            winner = winner with { Transmission = gearbox.Transmission, TransmissionSource = gearbox.Source,
+                Color = paint.Color, ColorSource = paint.Source, AvailableColors = combinedColors };
             output.Add(winner);
             decisions.Add(new(group.Key.Identity, items.Count, "Consolidated", "StrongestExistingReference", items, new[] { winner }, spread));
         }
@@ -503,6 +517,9 @@ public sealed partial class TelegramScanService
             row.PersianYear,
             row.Transmission,
             row.TransmissionSource,
+            row.Color,
+            row.ColorSource,
+            row.AvailableColors,
             PriceSampleCount = row.ValidCount,
             AdvertisementCount = row.ValidCount,
             row.IndependentSourceCount,

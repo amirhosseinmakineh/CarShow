@@ -24,6 +24,9 @@ public sealed record ArchiveComparisonResult
     public int UnresolvedTransmissionEvidenceCount { get; init; }
     public string Transmission { get; init; } = "Unknown";
     public string TransmissionSource { get; init; } = "Unknown";
+    public string Color { get; init; } = "سفید";
+    public string ColorSource { get; init; } = "DefaultWhite";
+    public string[] AvailableColors { get; init; } = new[] { "سفید" };
     public int PeerGroupCount { get; init; }
     public decimal? PeerMinPriceBillion { get; init; }
     public decimal? PeerMaxPriceBillion { get; init; }
