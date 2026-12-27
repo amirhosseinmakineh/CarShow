@@ -273,6 +273,8 @@ namespace CarShow.ApplicationService.Services
                             FactoryPrice = car.FactoryPrice,
                             ImageName = car.ImageName,
                             Description = car.Description,
+                            Transmission = root.TryGetProperty("Transmission", out var gearbox) && gearbox.ValueKind == JsonValueKind.String ? gearbox.GetString() : null,
+                            TransmissionSource = root.TryGetProperty("TransmissionSource", out var gearboxSource) && gearboxSource.ValueKind == JsonValueKind.String ? gearboxSource.GetString() : null,
                             SourceUrl = car.SourceUrl,
                             LastUpdated = car.LastUpdated,
                         });
@@ -534,6 +536,13 @@ namespace CarShow.ApplicationService.Services
             return string.Empty;
         }
 
+        private static string? ReferenceOptionalField(string description, string field)
+        {
+            if (string.IsNullOrWhiteSpace(description)) return null;
+            var value = ReadReferenceField(description, field);
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+
         public async Task<Result<CarDto>> GetCarDetail(long carId)
         {
             var car = await carRepository.GetAll()
@@ -577,7 +586,9 @@ namespace CarShow.ApplicationService.Services
                 SourceUrl = car.SourceUrl,
                 LastUpdated = car.LastUpdated,
                 tipName = car.Tip?.Name ?? ReadReferenceField(car.Description, "TipName"),
-                StartDate = ReadReferenceField(car.Description, "Year")
+                StartDate = ReadReferenceField(car.Description, "Year"),
+                Transmission = ReferenceOptionalField(car.Description, "Transmission"),
+                TransmissionSource = ReferenceOptionalField(car.Description, "TransmissionSource")
             };
 
             if (string.IsNullOrWhiteSpace(result.ImageName))
