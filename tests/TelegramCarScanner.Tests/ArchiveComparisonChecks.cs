@@ -435,8 +435,8 @@ internal static class ArchiveComparisonChecks
             Name = "دنا اتومات", ImageName = "2026.jpg", IsReferenceApproved = true,
             Description = LegacyDescription("دنا", "اتوماتیک", "2026")
         };
-        var historyOnly = new Car { Name = "Historical", IsReferenceApproved = true };
-        var orderOnly = new Car { Name = "Ordered", IsReferenceApproved = true };
+        var historyOnly = new Car { Name = "Historical", Slug = "archive-test-historical", IsReferenceApproved = true };
+        var orderOnly = new Car { Name = "Ordered", Slug = "archive-test-ordered", IsReferenceApproved = true };
         var existingTip = new Tip { Name = "اتوماتیک" };
         var catalogCompany = new Company { Name = "ایران خودرو" };
         var catalogModel = new CarModel { Name = "دنا", ImageName = "/images/cars/model-dena.png" };
@@ -603,14 +603,15 @@ internal static class ArchiveComparisonChecks
         var result = JsonSerializer.SerializeToElement((await scan).Value);
         var rejections = result.GetProperty("RejectedByReason");
         check(result.GetProperty("activeReferenceCars").GetInt32() == 9 &&
-              result.GetProperty("deletedCars").GetInt32() == 2 &&
+              result.GetProperty("deletedCars").GetInt32() == 0 &&
               result.GetProperty("insertedCars").GetInt32() == 8 &&
-              result.GetProperty("retainedHistoricalCars").GetInt32() == 3 &&
+              result.GetProperty("retainedHistoricalCars").GetInt32() == 4 &&
               rejections.GetProperty("PriceSpreadExceeded").GetInt32() == 4 && result.GetProperty("rejectedGroups").GetInt32() == 4,
             "Refresh counts actual writes, retained dependents, active references and SQL rejection statuses");
 
         var cars = await ReadCarsAsync(options, ct);
         var active = cars.Where(car => car.Approved && !car.Deleted).ToList();
+        check(cars.Single(car => car.Name == "Obsolete") == before.Single(car => car.Name == "Obsolete"), "22.8: manual inventory is unchanged");
         check(active.Count == 9 && active.Select(car => car.Slug).Distinct().Count() == 9 &&
               active.Count(car => car.Name.Contains("دنا", StringComparison.Ordinal)) == 5 &&
               active.Single(car => car.Name == "single trim").Price == 2_500_000_000m &&
@@ -647,6 +648,8 @@ internal static class ArchiveComparisonChecks
         var afterRepeat = await ReadCarsAsync(options, ct);
         check(afterRepeat.Where(car => car.Approved && !car.Deleted).Select(car => car.Slug).Order()
                 .SequenceEqual(active.Select(car => car.Slug).Order()), "Repeated refreshes do not duplicate active vehicles");
+        check(afterRepeat.Where(car => car.Approved && !car.Deleted).Select(car => car.Id).Order()
+                .SequenceEqual(active.Select(car => car.Id).Order()), "22.9: repeated refresh preserves all active reference IDs");
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         var empty = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
         check(empty.GetProperty("refreshSkipped").GetBoolean() &&
@@ -1241,6 +1244,7 @@ internal static class ArchiveComparisonChecks
             context.CarPriceHistories.Add(new CarPriceHistory { CarId = mixedId });
             await context.SaveChangesAsync(ct);
         }
+        var priorConditionCars = await ReadCarsAsync(options, ct);
         var conditionScan = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
         var conditionGroups = conditionScan.GetProperty("Groups").EnumerateArray().ToArray();
         JsonElement ConditionGroup(string condition) => conditionGroups.Single(x =>
@@ -1277,8 +1281,8 @@ internal static class ArchiveComparisonChecks
                 x.StartDate == "2026" && x.tipName == "اتوماتیک").ToArray();
             check(rows.Length == 3 && rows.Select(x => x.Id).Distinct().Count() == 3 &&
                   rows.Select(x => x.Condition).Distinct().Count() == 3 &&
-                  rows.All(x => x.ImageName == "mixed.jpg"),
-                "21.1 public list keeps three condition-specific cars and preserves legacy photo");
+                  rows.All(x => x.ImageName == "mixed.jpg" || priorConditionCars.Any(p => p.Id == x.Id && p.Image == x.ImageName && !string.IsNullOrWhiteSpace(p.Image))),
+                "21.1 public list keeps three condition-specific cars and preserves exact prior or legacy photo");
             var used = rows.Single(x => x.Condition == "Used");
             var detail = await service.GetCarDetail(used.Id);
             check(detail.IsSuccess && detail.Data.Condition == "Used" &&
