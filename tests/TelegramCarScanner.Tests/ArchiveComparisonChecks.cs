@@ -69,6 +69,9 @@ internal static class ArchiveComparisonChecks
             "22.13 year 1405 never removes Peugeot 405 model code");
         check(ParserService.ExtractArchive("بنز e200 مدل 1999\nقیمت 3100").Vehicles is [{ Year: "1999", Price: "3100" }],
             "22.13 older Gregorian manufacturing year");
+        check(ParserService.ExtractArchive("پژو 405 دوگانه مدل 1404\n1999").Vehicles is [{ Year: "2025", Price: "1999" }] &&
+              ParserService.ExtractArchive("پژو 405 دوگانه\n1999").Vehicles is [{ Year: null, Price: "1999" }],
+            "22.13 unlabeled 19xx asking price is not mistaken for a Gregorian year");
         check(ParserService.ExtractArchiveFacts("گیربکس اتوماتیک 6 سرعته").Transmission == "Automatic" &&
               ParserService.ExtractArchiveFacts("6 دنده اتوماتیک").Transmission == "Automatic" &&
               ParserService.ExtractArchiveFacts("دنا 6 سرعته").Transmission == "Manual" &&

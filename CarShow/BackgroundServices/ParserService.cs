@@ -302,7 +302,7 @@ namespace CarShow.BackgroundServices
         }
 
         private static bool Is405ModelNumber(string before, string token) =>
-            token == "405" && Regex.IsMatch(before.Trim(), @"^(?:فروش\s+)?(?:(?:پژو|peugeot)\s*)?$", RegexOptions.IgnoreCase);
+            token == "405" && Regex.IsMatch(before.Trim(), @"^(?:فروش(?:\s+|$))?(?:(?:پژو|peugeot)\s*)?$", RegexOptions.IgnoreCase);
 
         private static string? FindArchiveYear(string line, bool header)
         {
@@ -320,6 +320,10 @@ namespace CarShow.BackgroundServices
                 if (Regex.IsMatch(after, @"^(?:[/.,]\d{3,}|میلیون|میلیارد|تومان|تومن|هزار|کیلومتر|تا\b|یا\b|[-–]\s*\d)")) continue;
                 if (!header && before.Length > 0 && !labelled && !Regex.IsMatch(before, @"لیتری|لیتر|هیبرید")) continue;
                 if (header && !labelled && Regex.IsMatch(before, @"^(?:فروش\s+)?\p{L}+$") && match.Value.Length <= 3 && after.Length == 0) continue;
+                // A bare 19xx line is also a realistic asking price in millions.
+                // Outside the vehicle headline require an explicit year label or date qualifier.
+                if (match.Value.StartsWith("19", StringComparison.Ordinal) && match.Value.Length == 4 &&
+                    !header && !labelled && !Regex.IsMatch(after, @"^(?:روز|برج|/\d{1,2}(?!\d))")) continue;
                 if (match.Value.Length == 2 && !labelled) continue;
                 var raw = match.Value.StartsWith("39") ? "1" + match.Value : match.Value;
                 if (raw.Length == 2 && labelled && int.TryParse(raw, out var shortYear))
@@ -643,7 +647,7 @@ namespace CarShow.BackgroundServices
                             if (Regex.IsMatch(token, @"^\d{1,2}[/.,]\d{3}$")) { }
                             else if (Regex.IsMatch(token, @"^\d{4,5}$"))
                             {
-                                if (!label.Success && Regex.IsMatch(token, @"^(?:13\d{2}|14\d{2}|19[89]\d|20\d{2})$")) continue;
+                                if (!label.Success && Regex.IsMatch(token, @"^(?:13\d{2}|14\d{2}|20\d{2})$")) continue;
                                 amount /= 1000m;
                             }
                             else if (Regex.IsMatch(token, @"^\d{6,8}$")) amount /= 1_000_000m;
