@@ -38,8 +38,8 @@ public sealed partial class TelegramScanService
         command.CommandTimeout = 120;
 
         var results = new List<ArchiveComparisonResult>();
-        var paintEvidenceColumn = reader.GetOrdinal("ColorEvidence");
         await using var reader = await command.ExecuteReaderAsync(CommandBehavior.Default, ct);
+        var paintEvidenceColumn = reader.GetOrdinal("ColorEvidence");
         var companyId = reader.GetOrdinal(nameof(ArchiveComparisonResult.CompanyId));
         var companyName = reader.GetOrdinal(nameof(ArchiveComparisonResult.CompanyName));
         var catalogModelName = reader.GetOrdinal(nameof(ArchiveComparisonResult.CatalogModelName));
