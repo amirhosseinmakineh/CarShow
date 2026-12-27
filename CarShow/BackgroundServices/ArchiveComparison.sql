@@ -520,6 +520,29 @@ CROSS APPLY
 ) K
 OUTER APPLY
 (
+    -- Reviewed market-year aliases are display-only. The short Tissan name in
+    -- model year 2026 refers to S05 (1405 sales); T1, T2 and G700 were offered
+    -- as model year 2027. Do not assign S05 to a bare Tissan of any other year
+    -- or to an explicit model code. The historical Vitara family is not the
+    -- current Rasa Motor generation. Its supplier needs explicit evidence.
+    -- Sources: gadgetnews.net/1185721; car.ir/news/32679-tigard-motor-tissan-t1-t2-national-plate;
+    -- car.ir/news/32594-tissan-g700-sale-9-1405; https://www.mashin3.com/car/suzuki/%D8%B3%D9%88%D8%B2%D9%88%DA%A9%DB%8C-%D9%88%DB%8C%D8%AA%D8%A7%D8%B1%D8%A7-vitara.html
+    SELECT R.FamilyKey, R.RequireCompanyHint
+    FROM (VALUES
+        (N'تیسان', N'', 2026, N'تیسان s05', 0),
+        (N'tissan', N'', 2026, N'تیسان s05', 0),
+        (N'ویتارا', NULL, 2008, N'گرند ویتارا نسل سوم', 1),
+        (N'سوزوکی ویتارا', NULL, 2008, N'گرند ویتارا نسل سوم', 1),
+        (N'گرند ویتارا', NULL, 2008, N'گرند ویتارا نسل سوم', 1),
+        (N'سوزوکی گرند ویتارا', NULL, 2008, N'گرند ویتارا نسل سوم', 1),
+        (N'گرند ویتارا نسل سوم', NULL, 2008, N'گرند ویتارا نسل سوم', 1)
+    ) R(InputModelKey, InputTrimKey, ModelYear, FamilyKey, RequireCompanyHint)
+    WHERE R.InputModelKey = K.ModelKey AND R.ModelYear = F.Year
+      AND (R.InputTrimKey IS NULL OR R.InputTrimKey = F.Trim)
+      AND EXISTS (SELECT 1 FROM #CatalogDisplayCompanies D WHERE D.CarName = R.FamilyKey)
+) ReviewedModel
+OUTER APPLY
+(
     SELECT CASE WHEN COUNT(*) = 1 THEN MIN(B.CompanyName) END AS CompanyName,
         CASE WHEN COUNT(*) = 1 THEN MIN(B.CatalogModelName) END AS CatalogModelName,
         CASE WHEN COUNT(*) = 1 THEN MIN(B.CarName) END AS CatalogKey
@@ -532,6 +555,7 @@ OUTER APPLY
             SELECT TOP (1) OrderRank, MatchLength
             FROM #CatalogModelForms MF
             CROSS APPLY (SELECT CASE
+                WHEN ReviewedModel.FamilyKey = L.CarName THEN -1
                 WHEN MF.MatchKey = K.ModelKey THEN 0
                 WHEN REPLACE(MF.MatchKey,N' ',N'') = REPLACE(K.ModelKey,N' ',N'') THEN 1
                 WHEN LEN(MF.MatchKey) >= 2 AND LEFT(K.ModelKey, LEN(MF.MatchKey) + 1) = MF.MatchKey + N' ' THEN 2
@@ -545,6 +569,30 @@ OUTER APPLY
 ) C
 OUTER APPLY
 (
+    -- The primary catalog lists overlapping candidate trims for both members
+    -- of SAIPA Group. The manufacturers' own 1405 exchange disclosures distinguish
+    -- SAIPA's GX-L and S from Pars Khodro's GXR-L and RS. Use this evidence only
+    -- for the reviewed manufacture year and exact trim/code, not a prefix or
+    -- a price-based guess. The observed trailing 6/7 labels are kept verbatim
+    -- for price grouping; no meaning is assigned to those numeric tokens.
+    -- Sources: https://gadgetnews.net/1238717/saipa-new-base-prices-december-2026/
+    -- https://gadgetnews.net/1242308/new-prices-for-pars-khodro-products-azar-1405/
+    -- https://t.me/s/saipagroup_ir/3103
+    SELECT CASE WHEN COUNT(DISTINCT D.CompanyName) = 1 THEN MIN(D.CompanyName) END AS CompanyName
+    FROM (VALUES
+        (N'gx', N'سایپا'), (N'gx-l', N'سایپا'), (N'gxl', N'سایپا'),
+        (N's', N'سایپا'), (N'اس', N'سایپا'), (N'اس s', N'سایپا'),
+        (N'gxr', N'پارس خودرو'), (N'gxr-l', N'پارس خودرو'), (N'gxrl', N'پارس خودرو'),
+        (N'gxr 7', N'پارس خودرو'), (N'rs', N'پارس خودرو'), (N'rs 6', N'پارس خودرو')
+    ) R(TrimKey, CompanyKey)
+    JOIN #CatalogDisplayCompanies D ON D.CarName = C.CatalogKey AND D.CompanyKey = R.CompanyKey
+    WHERE C.CatalogKey = N'کوییک' AND F.Year = 2026
+      AND (F.Trim = R.TrimKey
+        OR EXISTS (SELECT 1 FROM #CatalogDisplayCompanies X
+            WHERE X.CarName = C.CatalogKey AND F.Trim = R.TrimKey + N' ' + X.CompanyKey))
+) ReviewedManufacturer
+OUTER APPLY
+(
     -- A shared model can belong to multiple importers; only a unique exact
     -- catalog trim may resolve the company. Never pick an arbitrary importer.
     SELECT CASE WHEN COUNT(DISTINCT CN.CompanyName) = 1 THEN MIN(CN.CompanyName) END AS CompanyName
@@ -552,6 +600,7 @@ OUTER APPLY
     WHERE CN.CarName = C.CatalogKey AND CN.TrimKey <> N''
       AND CN.TrimKey = F.Trim
 ) TrimCompany
+CROSS APPLY (SELECT COALESCE(ReviewedManufacturer.CompanyName, TrimCompany.CompanyName) AS CompanyName) TechnicalCompany
 OUTER APPLY
 (
     -- A company hint must be a complete token sequence and compatible with the
@@ -576,9 +625,10 @@ OUTER APPLY
       )
 ) Hint
 CROSS APPLY (SELECT CASE
-    WHEN Hint.HintCount = 0 THEN COALESCE(TrimCompany.CompanyName, C.CompanyName)
+    WHEN Hint.HintCount = 0 AND ISNULL(ReviewedModel.RequireCompanyHint, 0) = 0
+        THEN COALESCE(TechnicalCompany.CompanyName, C.CompanyName)
     WHEN Hint.HintCount = 1 AND Hint.CompatibleCompanyCount = 1
-        AND (TrimCompany.CompanyName IS NULL OR TrimCompany.CompanyName = Hint.CompanyName)
+        AND (TechnicalCompany.CompanyName IS NULL OR TechnicalCompany.CompanyName = Hint.CompanyName)
         THEN Hint.CompanyName
     ELSE NULL END AS CompanyName) Resolved
 OUTER APPLY
