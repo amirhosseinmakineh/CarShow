@@ -46,6 +46,37 @@ internal static class ArchiveComparisonChecks
             && paintedParser[0].BlockEvidence!.Contains("بادمجانی"),
             "21.4 parser removes paint only from identity, preserving ad evidence");
 
+        // 22.12/22.13: prevent cabin paint, numeric model codes and gear counts from corrupting evidence.
+        check(ReferenceColorResolver.ResolveEvidence("دیگنیتی پرایم مشکی داخل مشکی مدل 1404").Color == "مشکی",
+            "22.12 same-line body and cabin paint");
+        check(ReferenceColorResolver.ResolveEvidence("دیگنیتی پرایم سفید داخل مشکی مدل 1404").AvailableColors.SequenceEqual(new[] { "سفید" }),
+            "22.12 white body and black cabin are not multiple body colors");
+        check(ReferenceColorResolver.ResolveEvidence("دیگنیتی\nرنگ داخل: مشکی رنگ بدنه: قرمز").Color == "قرمز",
+            "22.12 qualified body label after cabin");
+        check(ReferenceColorResolver.ResolveEvidence("دیگنیتی\nداخل مشکی").Source == "DefaultWhite",
+            "22.12 missing body remains default white");
+        check(ReferenceColorResolver.ResolveEvidence("207 سقف پانوراما مشکی مدل 1405").Color == "مشکی",
+            "22.12 roof equipment is not a roof color");
+        check(ReferenceColorResolver.ResolveEvidence("دنا سفید بدون رنگ").Source == "ArchiveEvidence",
+            "22.12 accident-free wording does not erase real body paint");
+        check(ReferenceColorResolver.StripIdentityColor("دیگنیتی پرایم مشکی داخل قرمز") == "دیگنیتی پرایم",
+            "22.12 cabin paint label is not technical identity");
+        check(ReferenceColorResolver.StripIdentityColor("اکلیپس داخل") == "اکلیپس داخل",
+            "22.12 existing variant wording stays intact");
+        check(ParserService.ExtractArchive("پژو 405 دوگانه\nقیمت 1200").Vehicles is [{ Year: null, Model: "پژو 405" }],
+            "22.13 Peugeot 405 model code cannot supply a manufacturing year");
+        check(ParserService.ExtractArchive("پژو 405 دوگانه مدل 1405\nقیمت 1200").Vehicles is [{ Year: "2026", Model: "پژو 405" }],
+            "22.13 year 1405 never removes Peugeot 405 model code");
+        check(ParserService.ExtractArchive("بنز e200 مدل 1999\nقیمت 3100").Vehicles is [{ Year: "1999", Price: "3100" }],
+            "22.13 older Gregorian manufacturing year");
+        check(ParserService.ExtractArchiveFacts("گیربکس اتوماتیک 6 سرعته").Transmission == "Automatic" &&
+              ParserService.ExtractArchiveFacts("6 دنده اتوماتیک").Transmission == "Automatic" &&
+              ParserService.ExtractArchiveFacts("دنا 6 سرعته").Transmission == "Manual" &&
+              ParserService.ExtractArchiveFacts("اتوماتیک 6 دنده دستی").Transmission == "Unknown",
+            "22.13 speed count is neutral only with automatic evidence; explicit ambiguity remains");
+        check(ParserService.ResolveArchiveTransmission("Automatic", "6 سرعته") == "Automatic",
+            "22.13 trim speed count does not override explicit transmission");
+
         // 21.5: reviewed identities from the 27 December production scan (not raw ad text).
         var knownGearboxes = new (string Model, string Trim, int Year, string Type)[]
         {
@@ -287,6 +318,9 @@ internal static class ArchiveComparisonChecks
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a with { Condition = "Zero" },
             b with { Condition = "Used" }, b with { Condition = "Unknown" } }).Rows.Count == 3,
             "21.1 canonical aliases cannot merge different vehicle conditions even within 1.5 percent");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a with { Transmission = "Automatic" },
+            b with { Transmission = "Manual" } }).Decisions.Single().Reason == "TransmissionConflict",
+            "22.13 alias consolidation cannot combine conflicting known gearboxes");
         var audit = TelegramScanService.ConsolidateReferenceGroups(new[] { a,b }).Decisions.Single();
         check(audit.Inputs.Count == 2 && audit.Outputs.Single() == b && audit.SpreadPercent == 1m, "Phase 3 audit: input output and spread");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a with { CompanyId=null },b with { CompanyId=null } }).Rows.Count == 1,
@@ -1305,6 +1339,35 @@ internal static class ArchiveComparisonChecks
                 "21.1 retired legacy mixed history stays retired when only one condition returns");
         }
 
+        // 22.12, 22.13, 22.18: exercise the SQL and actual scanner response.
+        await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
+        await AddAd("بنز e200", "", "1999", "3100", transmission: "Automatic",
+            blockEvidence: "بنز e200 مشکی داخل قرمز مدل 1999\nقیمت 3100");
+        await AddAd("گیربکس نمونه", "نسخه", "2026", "4200", transmission: "Automatic",
+            blockEvidence: "گیربکس نمونه نسخه اتو\nقیمت 4200");
+        await AddAd("گیربکس نمونه", "نسخه", "2026", "4210", transmission: "Manual",
+            blockEvidence: "گیربکس نمونه نسخه دنده\nقیمت 4210");
+        await AddAd("متناقض", "یک", "2026", "4200", transmission: "Automatic");
+        await AddAd("متناقض", "یک", "2026", "4210", transmission: "Manual");
+        await AddAd("کارکرد نمونه", "نسخه", "2025", "3000", condition: "Used", mileage: 10000);
+        await AddAd("کارکرد نمونه", "نسخه", "2025", "3010", condition: "Used", mileage: 70000);
+        await AddAd("کارکرد نمونه", "نسخه", "2025", "3020", condition: "Used");
+        var evidenceScan = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
+        var evidenceGroups = evidenceScan.GetProperty("Groups").EnumerateArray().ToArray();
+        check(evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "بنز e200").GetProperty("Year").GetInt32() == 1999 &&
+              evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "بنز e200").GetProperty("Color").GetString() == "مشکی",
+            "22.12/22.13 scanner retains old year and actual body paint");
+        check(evidenceGroups.Count(x => x.GetProperty("Model").GetString() == "گیربکس نمونه") == 2 &&
+              evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "متناقض").GetProperty("Status").GetString() == "TransmissionConflict",
+            "22.13 abbreviated automatic is separated and same-identity conflicting gearbox rejected");
+        var mileageDiagnostic = evidenceScan.GetProperty("usedMileageDiagnostics").EnumerateArray().Single();
+        check(mileageDiagnostic.GetProperty("KnownMileageCount").GetInt32() == 2 &&
+              mileageDiagnostic.GetProperty("UnknownMileageCount").GetInt32() == 1 &&
+              mileageDiagnostic.GetProperty("MileageDifference").GetInt32() == 60000 &&
+              mileageDiagnostic.GetProperty("MileageEvidence").GetString() == "Partial" &&
+              mileageDiagnostic.GetProperty("Status").GetString() == "Approved",
+            "22.18 mileage range and missing evidence visible without inventing a rejection threshold");
+
         beforeSqlFailure = await ReadCarsAsync(options, ct);
 
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
@@ -1348,3 +1411,4 @@ internal static class ArchiveComparisonChecks
             .ToListAsync(ct);
     }
 }
+

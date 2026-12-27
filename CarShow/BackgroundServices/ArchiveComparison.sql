@@ -133,7 +133,7 @@ Converted AS
         Model,
         Trim,
         CASE
-            WHEN TRY_CONVERT(INT, RawYear) BETWEEN 2000 AND 2099
+            WHEN TRY_CONVERT(INT, RawYear) BETWEEN 1980 AND 2099
                 THEN TRY_CONVERT(INT, RawYear)
             WHEN TRY_CONVERT(INT, RawYear) BETWEEN 1300 AND 1499
                 THEN TRY_CONVERT(INT, RawYear) + 621
@@ -256,9 +256,14 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
         WHEN Transmission = 'Automatic'
             AND (LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%اتومات%'
                  OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%cvt%'
-                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%dct%')
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%dct%'
+                 OR Evidence.TextValue LIKE N'% اتو %'
+                 OR Evidence.TextValue LIKE N'% خودکار %'
+                 OR Evidence.TextValue LIKE N'% at %')
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتومات%'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% خودکار %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% at %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دنده%'
@@ -274,6 +279,8 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% mt %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتومات%'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% خودکار %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% at %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
             THEN CONCAT(Trim, N' دنده')
@@ -467,6 +474,7 @@ PriceStatistics AS
         ReferenceCondition,
         MIN(ConfirmedMileage) AS MinMileage,
         MAX(ConfirmedMileage) AS MaxMileage,
+        COUNT(ConfirmedMileage) AS KnownMileageCount,
         MAX(TotalCount) AS TotalCount,
         COUNT(DISTINCT NULLIF(TRIM(ChannelUsername), N'')) AS IndependentSourceCount,
         SUM(CASE WHEN Transmission = 'Automatic' THEN 1 ELSE 0 END) AS AutomaticCount,
@@ -505,12 +513,14 @@ PeerRanges AS
         WHERE X.Model = F.Model AND X.Year = F.Year AND X.Trim <> F.Trim
           AND X.ReferenceCondition = F.ReferenceCondition
           AND X.MaxPrice < X.MinPrice * 1.015
+          AND NOT (X.AutomaticCount > 0 AND X.ManualCount > 0)
     ) P
 ),
 FinalResult AS
 (
     SELECT *,
-        CASE WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded'
+        CASE WHEN AutomaticCount > 0 AND ManualCount > 0 THEN 'TransmissionConflict'
+             WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded'
              WHEN TotalCount = 1 AND PeerGroupCount >= 2
               AND (AveragePrice >= PeerMaxPrice * 2 OR AveragePrice * 2 <= PeerMinPrice)
                  THEN 'SuspiciousSingleSample'
@@ -547,7 +557,7 @@ SELECT
     F.Year,
     F.Year - 621 AS PersianYear,
     F.ReferenceCondition AS Condition,
-    F.MinMileage, F.MaxMileage,
+    F.MinMileage, F.MaxMileage, F.KnownMileageCount,
     F.TotalCount,
     F.TotalCount AS ValidCount,
     0 AS RemovedCount,
@@ -710,3 +720,4 @@ OUTER APPLY
 ORDER BY F.TotalCount DESC, F.CleanModel, F.Trim, F.Year DESC, F.ReferenceCondition;
 
 SELECT Id AS ArchiveId, ChannelUsername, TelegramMessageId, VehicleIndex, Model, Trim, RawYear, Year, RawPrice, PriceBillion, Condition, Mileage, SaleStatus, Transmission, Reason, NotAvailable, IsUsed, ConditionUnconfirmed, InvalidIdentity, InvalidPrice, PriceEvidenceMissing, InvalidYear, IsDuplicate FROM #Validation ORDER BY Id, VehicleIndex;
+

@@ -70,6 +70,7 @@ public sealed partial class TelegramScanService
                 Condition = reader.GetString(reader.GetOrdinal(nameof(ArchiveComparisonResult.Condition))),
                 MinMileage = reader.IsDBNull(reader.GetOrdinal(nameof(ArchiveComparisonResult.MinMileage))) ? null : reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.MinMileage))),
                 MaxMileage = reader.IsDBNull(reader.GetOrdinal(nameof(ArchiveComparisonResult.MaxMileage))) ? null : reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.MaxMileage))),
+                KnownMileageCount = reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.KnownMileageCount))),
                 TotalCount = reader.GetInt32(totalCount),
                 ValidCount = reader.GetInt32(validCount),
                 RemovedCount = reader.GetInt32(removedCount),
@@ -184,6 +185,16 @@ public sealed partial class TelegramScanService
             },
             suspiciousPriceCandidates = FindRepeatedRejectedPrices(rejected).Concat(FindSingleSampleOutliers(rejected)).ToArray(),
             repeatedAdvertisementPrices = FindRepeatedAdvertisementPrices(validation),
+            // Mileage is evidence, not a guessed value or an unapproved price threshold.
+            usedMileageDiagnostics = results.Where(x => x.Condition == "Used").Select(x => new
+            {
+                x.Model, x.Trim, x.Year, x.Status, x.TotalCount, x.KnownMileageCount,
+                UnknownMileageCount = x.TotalCount - x.KnownMileageCount,
+                x.MinMileage, x.MaxMileage,
+                MileageDifference = x.MaxMileage - x.MinMileage,
+                MileageEvidence = x.KnownMileageCount == 0 ? "Missing" :
+                    x.KnownMileageCount < x.TotalCount ? "Partial" : "Complete"
+            }).ToArray(),
             rejectedGroups = rejected.Count,
             deletedCars = refresh.Deleted,
             insertedCars = refresh.Inserted,
@@ -208,7 +219,7 @@ public sealed partial class TelegramScanService
                 AdvertisementCount = x.ValidCount,
                 CanonicalIdentity = CanonicalReferenceIdentity(x.Model, x.Trim, x.Year, x.Condition),
                 x.ReferencePriceBillion,
-                x.Condition, x.MinMileage, x.MaxMileage,
+                x.Condition, x.MinMileage, x.MaxMileage, x.KnownMileageCount,
                 x.Transmission,
                 x.TransmissionSource,
                 x.Color,
@@ -227,7 +238,7 @@ public sealed partial class TelegramScanService
                 Name = (x.Model + " " + x.Trim).Trim(),
                 Year = x.Year.ToString(CultureInfo.InvariantCulture),
                 x.Status,
-                x.Condition, x.MinMileage, x.MaxMileage,
+                x.Condition, x.MinMileage, x.MaxMileage, x.KnownMileageCount,
                 Reason = x.Status,
                 AdvertisementCount = x.TotalCount
             }).ToList()
@@ -280,7 +291,10 @@ public sealed partial class TelegramScanService
             // A missing catalog company ID must not create two public cards
             // for the same proven technical identity and model year.
             // Different known companies remain in separate groups above.
+            var distinctGearboxes = items.Where(x => x.Transmission != "Unknown")
+                .Select(x => x.Transmission).Distinct().Count();
             var reason = !valid ? "InvalidPriceEvidence" :
+                distinctGearboxes > 1 ? "TransmissionConflict" :
                 max >= min * 1.015m ? "PriceSpreadExceeded" : null;
             if (reason != null)
             {
@@ -533,7 +547,7 @@ public sealed partial class TelegramScanService
             Year = row.Year.ToString(CultureInfo.InvariantCulture),
             YearCalendar = "Gregorian",
             row.PersianYear,
-            row.Condition, row.MinMileage, row.MaxMileage,
+            row.Condition, row.MinMileage, row.MaxMileage, row.KnownMileageCount,
             row.Transmission,
             row.TransmissionSource,
             row.Color,
@@ -742,3 +756,4 @@ public sealed partial class TelegramScanService
         return (null, false);
     }
 }
+

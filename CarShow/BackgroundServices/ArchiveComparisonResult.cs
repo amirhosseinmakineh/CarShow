@@ -12,6 +12,7 @@ public sealed record ArchiveComparisonResult
     public string Condition { get; init; } = "Unknown";
     public int? MinMileage { get; init; }
     public int? MaxMileage { get; init; }
+    public int KnownMileageCount { get; init; }
     public int TotalCount { get; init; }
     public int ValidCount { get; init; }
     public int RemovedCount { get; init; }
@@ -34,3 +35,4 @@ public sealed record ArchiveComparisonResult
     public decimal? PeerMinPriceBillion { get; init; }
     public decimal? PeerMaxPriceBillion { get; init; }
 }
+
