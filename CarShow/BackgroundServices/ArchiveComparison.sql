@@ -1,6 +1,7 @@
 SET NOCOUNT ON;
 DROP TABLE IF EXISTS #IdentityCandidates, #ObservedTrims, #CatalogIdentityTrims, #Eligible, #Validation,
     #CatalogModelAliases, #CatalogDisplayRows, #CatalogDisplayCompanies, #CatalogModelForms, #CatalogCompanyForms;
+DECLARE @ComparisonNow datetimeoffset = SYSUTCDATETIME();
 WITH Deduplicated AS
 (
     SELECT
@@ -13,6 +14,8 @@ WITH Deduplicated AS
         ) AS RowNum
     FROM dbo.TelegramRawArchiveSnapshots
     WHERE ISJSON(Metadata) = 1
+      AND PublishedAt >= DATEADD(hour, -24, @ComparisonNow)
+      AND PublishedAt <= @ComparisonNow
 ),
 Archive AS
 (
@@ -415,6 +418,8 @@ WITH IdentityResolved AS
         FROM #IdentityCandidates T
         WHERE T.ModelKey = E.Model
           AND LEFT(E.Trim, LEN(T.TrimKey) + 1) = T.TrimKey + N' '
+          AND NOT EXISTS (SELECT 1 FROM STRING_SPLIT(SUBSTRING(E.Trim, LEN(T.TrimKey)+2, 200), N' ') S
+              WHERE S.value NOT IN (N'',N'فردا',N'فردایی',N'کفی',N'قابل',N'تحویل',N'فوری',N'روز'))
           AND LEN(T.TrimKey) - LEN(REPLACE(T.TrimKey, N' ', N'')) >= 1
           AND NOT EXISTS
           (
@@ -546,9 +551,9 @@ SELECT
     F.TotalCount,
     F.TotalCount AS ValidCount,
     0 AS RemovedCount,
-    CAST(F.MedianPrice AS DECIMAL(19,3)) AS MedianPriceBillion,
-    CAST(F.MinPrice AS DECIMAL(19,3)) AS MinPriceBillion,
-    CAST(F.MaxPrice AS DECIMAL(19,3)) AS MaxPriceBillion,
+    CAST(F.MedianPrice AS DECIMAL(19,9)) AS MedianPriceBillion,
+    CAST(F.MinPrice AS DECIMAL(19,9)) AS MinPriceBillion,
+    CAST(F.MaxPrice AS DECIMAL(19,9)) AS MaxPriceBillion,
     CASE
         WHEN F.Status = 'Approved'
         THEN CAST(ROUND(F.AveragePrice, 3) AS DECIMAL(19,3))
@@ -565,8 +570,8 @@ SELECT
     F.AutomaticCount, F.ManualCount, F.UnresolvedTransmissionEvidenceCount,
     F.ColorEvidence,
     F.PeerGroupCount,
-    CAST(F.PeerMinPrice AS DECIMAL(19,3)) AS PeerMinPriceBillion,
-    CAST(F.PeerMaxPrice AS DECIMAL(19,3)) AS PeerMaxPriceBillion
+    CAST(F.PeerMinPrice AS DECIMAL(19,9)) AS PeerMinPriceBillion,
+    CAST(F.PeerMaxPrice AS DECIMAL(19,9)) AS PeerMaxPriceBillion
 FROM CleanedModels F
 CROSS APPLY
 (
