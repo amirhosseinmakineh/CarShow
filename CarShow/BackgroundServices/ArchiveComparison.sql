@@ -255,11 +255,10 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
               OR Evidence.TextValue LIKE N'% mt %' OR Evidence.TextValue LIKE N'%سرعته%')
          THEN 1 ELSE 0 END AS UnresolvedTransmissionEvidence
     INTO #Eligible
-FROM #Validation
+FROM (SELECT * FROM #Validation WHERE Reason = 'Eligible') AS Eligible
 CROSS APPLY (SELECT N' ' + LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
     CONCAT(Model, N' ', Trim, N' ', BlockEvidence), NCHAR(8204), N' '),
-    NCHAR(10), N' '), NCHAR(13), N' '), N'ي', N'ی'), N'ك', N'ک'), N'/', N' ')) + N' ' AS TextValue) Evidence
-WHERE Reason = 'Eligible';
+    NCHAR(10), N' '), NCHAR(13), N' '), N'ي', N'ی'), N'ك', N'ک'), N'/', N' ')) + N' ' AS TextValue) Evidence;
 CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim) INCLUDE (PriceBillion);
 
 SELECT DISTINCT CAST(CASE WHEN N.ModelKey IN (N'207',N'پژو 207') THEN N'207' ELSE N.ModelKey END AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS ModelKey,
