@@ -18,6 +18,9 @@ namespace CarShow.ApplicationService.Contract.Dtos.CarDto
         public string tipName { get; set; } = string.Empty;
         public string? Transmission { get; set; }
         public string? TransmissionSource { get; set; }
+        public string? Color { get; set; }
+        public string? ColorSource { get; set; }
+        public string[]? AvailableColors { get; set; }
         public string CompanyName { get; set; } = string.Empty;
         public CarDetailsDto? Details { get; set; }
     }
