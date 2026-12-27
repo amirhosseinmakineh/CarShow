@@ -209,6 +209,23 @@ CROSS APPLY (SELECT
     TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + COALESCE(V.Model, N'') + N' ', N' سفید صدفی ', N' '), N' نوک مدادی ', N' '), N' نقره ای ', N' '), N' نقره‌ای ', N' '), N' قهوه ای ', N' '), N' قهوه‌ای ', N' '), N' سرمه ای ', N' '), N' سرمه‌ای ', N' '), N' سفید ', N' '), N' مشکی ', N' '), N' سیاه ', N' '), N' طوسی ', N' '), N' خاکستری ', N' '), N' بادمجانی ', N' '), N' قرمز ', N' '), N' زرشکی ', N' '), N' آبی ', N' '), N' سبز ', N' '), N' زرد ', N' '), N' طلایی ', N' '), N' کرم ', N' '), N' نارنجی ', N' '), N' بنفش ', N' '), N' صدفی ', N' '), N' دلفینی ', N' '), N' رنگ ', N' '), N' بدنه ', N' '), N'  ', N' '), N'  ', N' ')) AS Model,
     TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + COALESCE(V.Trim, N'') + N' ', N' سفید صدفی ', N' '), N' نوک مدادی ', N' '), N' نقره ای ', N' '), N' نقره‌ای ', N' '), N' قهوه ای ', N' '), N' قهوه‌ای ', N' '), N' سرمه ای ', N' '), N' سرمه‌ای ', N' '), N' سفید ', N' '), N' مشکی ', N' '), N' سیاه ', N' '), N' طوسی ', N' '), N' خاکستری ', N' '), N' بادمجانی ', N' '), N' قرمز ', N' '), N' زرشکی ', N' '), N' آبی ', N' '), N' سبز ', N' '), N' زرد ', N' '), N' طلایی ', N' '), N' کرم ', N' '), N' نارنجی ', N' '), N' بنفش ', N' '), N' صدفی ', N' '), N' دلفینی ', N' '), N' رنگ ', N' '), N' بدنه ', N' '), N'  ', N' '), N'  ', N' ')) AS Trim) Paintless;
 
+-- Collapse adjacent repeated identity tokens, preserving order and distinct technical words.
+UPDATE V SET Model = CASE WHEN M.Value = N'ریرا ری را' THEN N'ریرا' ELSE M.Value END, Trim = T.Value
+FROM #Validation V
+CROSS APPLY (
+    SELECT STRING_AGG(CAST(Token AS nvarchar(max)), N' ') WITHIN GROUP (ORDER BY ordinal) AS Value
+    FROM (SELECT value AS Token, ordinal, LAG(value) OVER (ORDER BY ordinal) AS PreviousToken
+          FROM STRING_SPLIT(COALESCE(V.Model,N''), N' ', 1) WHERE value <> N'') S
+    WHERE PreviousToken IS NULL OR Token <> PreviousToken
+) M
+CROSS APPLY (
+    SELECT COALESCE(STRING_AGG(CAST(Token AS nvarchar(max)), N' ') WITHIN GROUP (ORDER BY ordinal), N'') AS Value
+    FROM (SELECT value AS Token, ordinal, LAG(value) OVER (ORDER BY ordinal) AS PreviousToken
+          FROM STRING_SPLIT(COALESCE(V.Trim,N''), N' ', 1) WHERE value <> N'') S
+    WHERE PreviousToken IS NULL OR Token <> PreviousToken
+) T
+WHERE M.Value IS NOT NULL;
+
 WITH Duplicates AS (
     SELECT IsDuplicate, ROW_NUMBER() OVER (PARTITION BY Model, Trim, Year, PriceBillion,
         COALESCE(NULLIF(BlockEvidence,N''),OriginalText) ORDER BY NotAvailable, InvalidIdentity, InvalidPrice, InvalidYear, ConditionUnconfirmed, IsUsed DESC, Id, VehicleIndex) AS DuplicateRank
