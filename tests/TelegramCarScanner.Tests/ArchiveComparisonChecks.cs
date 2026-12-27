@@ -277,6 +277,7 @@ internal static class ArchiveComparisonChecks
         var a = Sample("207", "دنده پانا", 4m);
         var b = Sample("پژو ۲۰۷", "دستی پانوراما", 4.04m, count: 3);
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b }).Rows.Single() == b, "Phase 3: strongest compatible reference");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a with { CompanyId=1, CompanyName="Alias A" }, b with { CompanyId=1, CompanyName="Alias B" } }).Rows.Count == 1, "22.1: same catalog company ID consolidates label variants");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { ReferencePriceBillion=4.06m, MinPriceBillion=4.06m, MaxPriceBillion=4.06m } }).Rows.Count == 2, "Phase 3: exact 1.5 percent stays separate");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { Year=2025 } }).Rows.Count == 2, "Phase 3: year preserved");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { CompanyId=2 } }).Rows.Count == 2, "Phase 3: company preserved");
