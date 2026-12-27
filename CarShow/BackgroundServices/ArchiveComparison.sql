@@ -564,6 +564,11 @@ OUTER APPLY
             WHERE MF.CarName = L.CarName AND R.OrderRank IS NOT NULL
             ORDER BY OrderRank, CASE WHEN OrderRank <= 1 THEN 0 ELSE MatchLength END DESC
         ) M
+        -- A bare Tissan brand may not fall back to another brand's short model
+        -- token (e.g. the Kerman Motor T9). Require a Tissan family candidate
+        -- even when the reviewed year alias is inapplicable.
+        WHERE (K.ModelKey NOT IN (N'تیسان', N'tissan') OR L.CarName IN
+            (N'تیسان s05', N'تیسان t1', N'تیسان t2', N'تیسان g700'))
         ORDER BY M.OrderRank, CASE WHEN M.OrderRank <= 1 THEN 0 ELSE M.MatchLength END DESC
     ) B
 ) C
