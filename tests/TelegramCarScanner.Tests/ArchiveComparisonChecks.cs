@@ -277,6 +277,7 @@ internal static class ArchiveComparisonChecks
         var a = Sample("207", "دنده پانا", 4m);
         var b = Sample("پژو ۲۰۷", "دستی پانوراما", 4.04m, count: 3);
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b }).Rows.Single() == b, "Phase 3: strongest compatible reference");
+        check(TelegramScanService.ConsolidateReferenceGroups(new[] { a with { CompanyId=1, CompanyName="Alias A" }, b with { CompanyId=1, CompanyName="Alias B" } }).Rows.Count == 1, "22.1: same catalog company ID consolidates label variants");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { ReferencePriceBillion=4.06m, MinPriceBillion=4.06m, MaxPriceBillion=4.06m } }).Rows.Count == 2, "Phase 3: exact 1.5 percent stays separate");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { Year=2025 } }).Rows.Count == 2, "Phase 3: year preserved");
         check(TelegramScanService.ConsolidateReferenceGroups(new[] { a,b with { CompanyId=2 } }).Rows.Count == 2, "Phase 3: company preserved");
@@ -685,6 +686,10 @@ internal static class ArchiveComparisonChecks
             "Evidence isolated 1405\n4/200", priceEvidence: false);
         await AddAd("Evidence isolated", "trim", "2026", "99.121142854 میلیارد",
             "Evidence isolated 1405\n99121142854", priceEvidence: false);
+        await AddAd("Evidence year", "trim", "2026", "2026", "Evidence year مدل 2026", priceEvidence: false);
+        await AddAd("Evidence mileage", "trim", "2026", "4200", "کارکرد 4200 کیلومتر", priceEvidence: false);
+        await AddAd("Evidence substring", "trim", "2026", "4200", "قیمت 14200", priceEvidence: false);
+        await AddAd("Repeat Repeat", "option option", "2026", "4200");
         await using (var evidenceCommand = sqlConnection.CreateCommand())
         {
             evidenceCommand.CommandText = sql;
@@ -701,14 +706,24 @@ internal static class ArchiveComparisonChecks
             check(validIsolatedGroup, "SQL: invalid phone-derived price cannot reject healthy 4.2B group");
             check(await evidenceReader.NextResultAsync(ct), "SQL: evidence validation result set exists");
             var rejectedPhone = false;
+            var invalidEvidenceModels = new HashSet<string>();
+            var normalizedRepeat = false;
             while (await evidenceReader.ReadAsync(ct))
             {
+                var model = evidenceReader.GetString(evidenceReader.GetOrdinal("Model"));
+                if (evidenceReader.GetString(evidenceReader.GetOrdinal("Reason")) == "InvalidPrice")
+                    invalidEvidenceModels.Add(model);
+                if (model == "repeat" && evidenceReader.GetString(evidenceReader.GetOrdinal("Trim")) == "option")
+                    normalizedRepeat = true;
                 var raw = evidenceReader.GetOrdinal("RawPrice");
                 if (!evidenceReader.IsDBNull(raw) && evidenceReader.GetString(raw).StartsWith("99.121142854", StringComparison.Ordinal))
                     rejectedPhone = evidenceReader.GetString(evidenceReader.GetOrdinal("Reason")) == "InvalidPrice" &&
                                     evidenceReader.GetBoolean(evidenceReader.GetOrdinal("PriceEvidenceMissing"));
             }
             check(rejectedPhone, "SQL: historical mobile number price rejected before eligibility");
+            check(invalidEvidenceModels.Contains("evidence year") && invalidEvidenceModels.Contains("evidence mileage") &&
+                  invalidEvidenceModels.Contains("evidence substring"), "22.2: year, mileage and substring are not price evidence");
+            check(normalizedRepeat, "21.2: adjacent duplicate trim tokens are normalized");
         }
         // Phase 21: same Tara V4 / same model year / proven same gearbox must
         // form one price reference (4.150B and 4.160B differ by < 1.5%).

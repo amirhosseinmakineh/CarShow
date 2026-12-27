@@ -25,6 +25,7 @@ Archive AS
         V.Price,
         V.IsSale,
         M.OriginalText,
+        (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) AS VehicleCount,
         CASE WHEN N' ' + REPLACE(REPLACE(CONCAT(V.Model, N' ', V.Trim), NCHAR(8204), N' '), N'ي', N'ی') + N' ' NOT LIKE N'% حواله %'
       AND NOT ( (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) = 1
           AND ISNULL(M.OriginalText, N'') LIKE N'%حواله%') THEN 0 ELSE 1 END AS LegacyNonFullSale,
@@ -60,7 +61,7 @@ Archive AS
 Normalized AS
 (
     SELECT
-        Id, ChannelUsername, TelegramMessageId, VehicleIndex, Condition, Mileage, SaleStatus, Transmission, BlockEvidence, OriginalText, IsSale, LegacyNonFullSale, LegacyUsed,
+        Id, ChannelUsername, TelegramMessageId, VehicleIndex, Condition, Mileage, SaleStatus, Transmission, BlockEvidence, OriginalText, VehicleCount, IsSale, LegacyNonFullSale, LegacyUsed,
         CASE
             WHEN LEN(N.ModelName) % 2 = 1
                 AND LEFT(N.ModelName, LEN(N.ModelName) / 2) = RIGHT(N.ModelName, LEN(N.ModelName) / 2)
@@ -125,7 +126,7 @@ PriceParts AS
 Converted AS
 (
     SELECT
-        Id, ChannelUsername, TelegramMessageId, VehicleIndex, Condition, Mileage, SaleStatus, Transmission, BlockEvidence, OriginalText, IsSale, LegacyNonFullSale, LegacyUsed, RawYear, RawPrice,
+        Id, ChannelUsername, TelegramMessageId, VehicleIndex, Condition, Mileage, SaleStatus, Transmission, BlockEvidence, OriginalText, VehicleCount, IsSale, LegacyNonFullSale, LegacyUsed, RawYear, RawPrice,
         Model,
         Trim,
         CASE
@@ -171,25 +172,28 @@ INTO #Validation
 FROM Converted C
 CROSS APPLY
 (
-    SELECT TRANSLATE(COALESCE(NULLIF(C.BlockEvidence,N''), C.OriginalText, N''),
+    SELECT TRANSLATE(REPLACE(COALESCE(NULLIF(TRIM(C.BlockEvidence),N''),
+        CASE WHEN C.VehicleCount = 1 THEN C.OriginalText END, N''), N'\n', NCHAR(10)),
         N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'01234567890123456789') AS EvidenceText
 ) E
 CROSS APPLY
 (
-    SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-        E.EvidenceText, N'/', N''), N'.', N''), N',', N''),
-        N'٬', N''), N'٫', N''), N' ', N''), NCHAR(8204), N'') AS EvidenceCompact
-) P
-CROSS APPLY
-(
     SELECT CAST(CASE
         WHEN C.PriceBillion IS NULL OR C.PriceBillion <= 0 THEN 0
-        WHEN (C.PriceBillion * 1000 = FLOOR(C.PriceBillion * 1000)
-              AND CHARINDEX(CONVERT(NVARCHAR(30), TRY_CONVERT(BIGINT, C.PriceBillion * 1000)), P.EvidenceCompact) > 0)
-          OR ((C.RawPrice LIKE N'%میلیارد' OR C.RawPrice LIKE N'%میلیون')
-              AND CHARINDEX(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(C.RawPrice, N' ', N''), N'/', N''), N'.', N''), N',', N''), N'٬', N''),
-                  P.EvidenceCompact) > 0)
-        THEN 0 ELSE 1 END AS bit) AS PriceEvidenceMissing
+        WHEN EXISTS (
+            SELECT 1 FROM STRING_SPLIT(REPLACE(E.EvidenceText,NCHAR(13),N''),NCHAR(10)) L
+            CROSS APPLY (SELECT TRIM(CASE WHEN CHARINDEX(N'قیمت', L.value)>0
+                THEN SUBSTRING(L.value,CHARINDEX(N'قیمت',L.value)+4,LEN(L.value))
+                ELSE L.value END) AS AmountLine) A
+            CROSS APPLY (SELECT TRIM(REPLACE(REPLACE(A.AmountLine,N':',N''),N'：',N'')) AS AmountText) B
+            CROSS APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                B.AmountText,N'/',N''),N'.',N''),N',',N''),N'٬',N''),N'٫',N''),N' ',N''),NCHAR(8204),N'') AS Compact) P
+            WHERE (P.Compact = REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                    C.RawPrice,N'/',N''),N'.',N''),N',',N''),N'٬',N''),N'٫',N''),N' ',N''),NCHAR(8204),N'')
+                OR (C.PriceBillion * 1000 = FLOOR(C.PriceBillion * 1000)
+                    AND P.Compact = CONVERT(NVARCHAR(30),TRY_CONVERT(BIGINT,C.PriceBillion * 1000))))
+            AND (CHARINDEX(N'قیمت',L.value)>0 OR B.AmountText <> C.RawYear)
+        ) THEN 0 ELSE 1 END AS bit) AS PriceEvidenceMissing
 ) Proof
 CROSS APPLY (SELECT
     CAST(CASE WHEN ISNULL(IsSale,0) = 0 OR LegacyNonFullSale = 1 OR SaleStatus IN ('Sold','NonFullSale','Wanted') THEN 1 ELSE 0 END AS bit) AS NotAvailable,
@@ -208,6 +212,23 @@ FROM #Validation V
 CROSS APPLY (SELECT
     TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + COALESCE(V.Model, N'') + N' ', N' سفید صدفی ', N' '), N' نوک مدادی ', N' '), N' نقره ای ', N' '), N' نقره‌ای ', N' '), N' قهوه ای ', N' '), N' قهوه‌ای ', N' '), N' سرمه ای ', N' '), N' سرمه‌ای ', N' '), N' سفید ', N' '), N' مشکی ', N' '), N' سیاه ', N' '), N' طوسی ', N' '), N' خاکستری ', N' '), N' بادمجانی ', N' '), N' قرمز ', N' '), N' زرشکی ', N' '), N' آبی ', N' '), N' سبز ', N' '), N' زرد ', N' '), N' طلایی ', N' '), N' کرم ', N' '), N' نارنجی ', N' '), N' بنفش ', N' '), N' صدفی ', N' '), N' دلفینی ', N' '), N' رنگ ', N' '), N' بدنه ', N' '), N'  ', N' '), N'  ', N' ')) AS Model,
     TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + COALESCE(V.Trim, N'') + N' ', N' سفید صدفی ', N' '), N' نوک مدادی ', N' '), N' نقره ای ', N' '), N' نقره‌ای ', N' '), N' قهوه ای ', N' '), N' قهوه‌ای ', N' '), N' سرمه ای ', N' '), N' سرمه‌ای ', N' '), N' سفید ', N' '), N' مشکی ', N' '), N' سیاه ', N' '), N' طوسی ', N' '), N' خاکستری ', N' '), N' بادمجانی ', N' '), N' قرمز ', N' '), N' زرشکی ', N' '), N' آبی ', N' '), N' سبز ', N' '), N' زرد ', N' '), N' طلایی ', N' '), N' کرم ', N' '), N' نارنجی ', N' '), N' بنفش ', N' '), N' صدفی ', N' '), N' دلفینی ', N' '), N' رنگ ', N' '), N' بدنه ', N' '), N'  ', N' '), N'  ', N' ')) AS Trim) Paintless;
+
+-- Collapse adjacent repeated identity tokens, preserving order and distinct technical words.
+UPDATE V SET Model = CASE WHEN M.Value = N'ریرا ری را' THEN N'ریرا' ELSE M.Value END, Trim = T.Value
+FROM #Validation V
+CROSS APPLY (
+    SELECT STRING_AGG(CAST(Token AS nvarchar(max)), N' ') WITHIN GROUP (ORDER BY ordinal) AS Value
+    FROM (SELECT value AS Token, ordinal, LAG(value) OVER (ORDER BY ordinal) AS PreviousToken
+          FROM STRING_SPLIT(COALESCE(V.Model,N''), N' ', 1) WHERE value <> N'') S
+    WHERE PreviousToken IS NULL OR Token <> PreviousToken
+) M
+CROSS APPLY (
+    SELECT COALESCE(STRING_AGG(CAST(Token AS nvarchar(max)), N' ') WITHIN GROUP (ORDER BY ordinal), N'') AS Value
+    FROM (SELECT value AS Token, ordinal, LAG(value) OVER (ORDER BY ordinal) AS PreviousToken
+          FROM STRING_SPLIT(COALESCE(V.Trim,N''), N' ', 1) WHERE value <> N'') S
+    WHERE PreviousToken IS NULL OR Token <> PreviousToken
+) T
+WHERE M.Value IS NOT NULL;
 
 WITH Duplicates AS (
     SELECT IsDuplicate, ROW_NUMBER() OVER (PARTITION BY Model, Trim, Year, PriceBillion,

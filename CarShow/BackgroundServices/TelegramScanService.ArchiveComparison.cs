@@ -267,7 +267,7 @@ public sealed partial class TelegramScanService
     {
         var output = new List<ArchiveComparisonResult>();
         var decisions = new List<SecondaryDecision>();
-        foreach (var group in rows.GroupBy(x => (x.CompanyId, x.CompanyName, x.Year, Identity: CanonicalReferenceIdentity(x.Model, x.Trim, x.Year, x.Condition))))
+        foreach (var group in rows.GroupBy(x => (x.CompanyId, CompanyName: x.CompanyId.HasValue ? null : x.CompanyName, x.Year, Identity: CanonicalReferenceIdentity(x.Model, x.Trim, x.Year, x.Condition))))
         {
             var items = group.ToList();
             if (items.Count == 1) { output.Add(items[0]); continue; }
@@ -322,9 +322,10 @@ public sealed partial class TelegramScanService
                      .ThenBy(x => x.MinPriceBillion).ThenBy(x => x.MaxPriceBillion))
         {
             var car = CreateReferenceCar(row, now, displays[row]);
-            var baseSlug = car.Slug;
-            for (var suffix = 2; cars.ContainsKey(car.Slug); suffix++)
-                car.Slug = baseSlug + "-" + suffix.ToString(CultureInfo.InvariantCulture);
+            // Never publish multiple references under numeric suffixes for an identical raw identity.
+            // Abort before the transaction so the previous published snapshot remains intact.
+            if (cars.ContainsKey(car.Slug))
+                throw new InvalidOperationException($"Conflicting archive reference identity: {car.Slug}");
             cars.Add(car.Slug, car);
             identities.Add(car.Slug, row);
         }
