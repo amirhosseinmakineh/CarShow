@@ -1270,6 +1270,16 @@ internal static class ArchiveComparisonChecks
         await ScanAsync(options, ct);
         check(conditionSlugs.SequenceEqual((await ReadCarsAsync(options, ct)).Where(x => x.Approved && !x.Deleted)
             .Select(x => x.Slug).Order()), "21.1 repeated refresh retains condition-specific slug set");
+        await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
+        await AddAd("دنا", "اتوماتیک", "2026", "3500", condition: "Used", mileage: 10000);
+        await ScanAsync(options, ct);
+        await using (var context = new CarShowContext(options))
+        {
+            var retired = await context.Cars.SingleAsync(x => x.Id == mixedId, ct);
+            check(retired.IsDelete && !retired.IsReferenceApproved &&
+                  await context.CarPriceHistories.AnyAsync(x => x.CarId == mixedId, ct),
+                "21.1 retired legacy mixed history stays retired when only one condition returns");
+        }
 
         beforeSqlFailure = await ReadCarsAsync(options, ct);
 

@@ -448,7 +448,11 @@ public sealed partial class TelegramScanService
                         replacement.CompanyId = old.Car.CompanyId;
 
                     // A mixed historical price must never become either new condition's history.
-                    if (protectedByRelationship && candidates.Length == 1)
+                    // An inactive legacy record may have been retired by a
+                    // previous split. It must not be reattached when one of the
+                    // new condition groups disappears in a later scan.
+                    if (protectedByRelationship && candidates.Length == 1 &&
+                        (conditionAware || (old.Car.IsReferenceApproved && !old.Car.IsDelete)))
                         active = reused.TryAdd(slug, old.Car);
                 }
 
