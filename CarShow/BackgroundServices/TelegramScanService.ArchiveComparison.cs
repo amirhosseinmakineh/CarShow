@@ -286,8 +286,13 @@ public sealed partial class TelegramScanService
             var gearbox = ReferenceTransmissionResolver.Combine(items);
             var paint = ReferenceColorResolver.Combine(items.Select(x =>
                 new ReferenceColorResolver.ColorResult(x.Color, x.ColorSource, x.AvailableColors)));
+            // Retain the winning record's original color array when consensus is unchanged.
+            // Replacing an equal array changes C# record reference equality for audit consumers.
+            var combinedColors = paint.Color == winner.Color && paint.Source == winner.ColorSource &&
+                                 paint.AvailableColors.SequenceEqual(winner.AvailableColors)
+                ? winner.AvailableColors : paint.AvailableColors;
             winner = winner with { Transmission = gearbox.Transmission, TransmissionSource = gearbox.Source,
-                Color = paint.Color, ColorSource = paint.Source, AvailableColors = paint.AvailableColors };
+                Color = paint.Color, ColorSource = paint.Source, AvailableColors = combinedColors };
             output.Add(winner);
             decisions.Add(new(group.Key.Identity, items.Count, "Consolidated", "StrongestExistingReference", items, new[] { winner }, spread));
         }
