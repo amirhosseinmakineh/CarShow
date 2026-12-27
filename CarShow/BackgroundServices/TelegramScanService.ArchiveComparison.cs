@@ -267,7 +267,7 @@ public sealed partial class TelegramScanService
     {
         var output = new List<ArchiveComparisonResult>();
         var decisions = new List<SecondaryDecision>();
-        foreach (var group in rows.GroupBy(x => (x.CompanyId, x.CompanyName, x.Year, Identity: CanonicalReferenceIdentity(x.Model, x.Trim, x.Year, x.Condition))))
+        foreach (var group in rows.GroupBy(x => (x.CompanyId, CompanyName: x.CompanyId.HasValue ? null : x.CompanyName, x.Year, Identity: CanonicalReferenceIdentity(x.Model, x.Trim, x.Year, x.Condition))))
         {
             var items = group.ToList();
             if (items.Count == 1) { output.Add(items[0]); continue; }
