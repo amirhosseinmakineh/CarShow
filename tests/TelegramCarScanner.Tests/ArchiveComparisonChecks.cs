@@ -1138,24 +1138,24 @@ internal static class ArchiveComparisonChecks
 
         // 21.4: verify real SQL aggregation, unchanged reference pricing and public API persistence.
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
-        await AddAd("مزدا ez60", "بادمجانی", "2026", "20900",
-            blockEvidence: "مزدا ez60 بادمجانی مدل 2026\nقیمت 20900");
-        await AddAd("مزدا ez60", "", "2026", "20900",
-            blockEvidence: "مزدا ez60\nرنگ: سفید\nقیمت 20900");
-        await AddAd("مزدا ez60", "", "2026", "20900",
-            blockEvidence: "مزدا ez60\nرنگ داخل: مشکی\nقیمت 20900");
+        await AddAd("دنا", "بادمجانی", "2026", "20900",
+            blockEvidence: "دنا بادمجانی مدل 2026\nقیمت 20900");
+        await AddAd("دنا", "", "2026", "20900",
+            blockEvidence: "دنا\nرنگ: سفید\nقیمت 20900");
+        await AddAd("دنا", "", "2026", "20900",
+            blockEvidence: "دنا\nرنگ داخل: مشکی\nقیمت 20900");
         await AddAd("خودرو بی رنگ", "نسخه", "2026", "3300",
             blockEvidence: "خودرو بی رنگ نسخه\nقیمت 3300");
         var colorScan = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
         var colorGroups = colorScan.GetProperty("Groups").EnumerateArray().ToArray();
-        var mazdaPaint = colorGroups.Single(x => x.GetProperty("Model").GetString() == "مزدا ez60");
-        check(mazdaPaint.GetProperty("TotalCount").GetInt32() == 3 &&
-              mazdaPaint.GetProperty("ReferencePriceToman").GetInt64() == 20900000000L &&
-              mazdaPaint.GetProperty("Color").GetString() == "چند رنگ" &&
-              mazdaPaint.GetProperty("AvailableColors").GetArrayLength() == 2,
+        var denaPaint = colorGroups.Single(x => x.GetProperty("Model").GetString() == "دنا");
+        check(denaPaint.GetProperty("TotalCount").GetInt32() == 3 &&
+              denaPaint.GetProperty("ReferencePriceToman").GetInt64() == 20900000000L &&
+              denaPaint.GetProperty("Color").GetString() == "چند رنگ" &&
+              denaPaint.GetProperty("AvailableColors").GetArrayLength() == 2,
             "21.4 SQL strips color from identity, preserves sample count and price, reports both observed colors");
         check(colorScan.GetProperty("References").EnumerateArray().Any(x =>
-            x.GetProperty("ModelName").GetString() == "مزدا ez60" &&
+            x.GetProperty("ModelName").GetString() == "دنا" &&
             x.GetProperty("ColorSource").GetString() == "MultipleColors"),
             "21.4 admin reference list includes body-color provenance");
         await using (var context = new CarShowContext(options))
@@ -1164,7 +1164,7 @@ internal static class ArchiveComparisonChecks
                 new BaseRepository<long, CarModel>(context), new BaseRepository<long, Company>(context),
                 new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
                     { ["ConnectionStrings:CarShow"] = sqlConnection.ConnectionString }).Build());
-            var car = await context.Cars.SingleAsync(x => x.IsReferenceApproved && x.Name.Contains("مزدا"), ct);
+            var car = await context.Cars.SingleAsync(x => x.IsReferenceApproved && x.Name.Contains("دنا"), ct);
             using var metadata = JsonDocument.Parse(car.Description);
             check(metadata.RootElement.GetProperty("ColorSource").GetString() == "MultipleColors" &&
                   metadata.RootElement.GetProperty("AvailableColors").GetArrayLength() == 2,
