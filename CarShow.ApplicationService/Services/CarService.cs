@@ -547,6 +547,23 @@ namespace CarShow.ApplicationService.Services
             return string.IsNullOrWhiteSpace(value) ? null : value;
         }
 
+        private static string[]? ReferenceColorArray(string description)
+        {
+            if (string.IsNullOrWhiteSpace(description)) return null;
+            try
+            {
+                using var document = JsonDocument.Parse(description);
+                var root = document.RootElement;
+                if (root.ValueKind == JsonValueKind.Object &&
+                    root.TryGetProperty("Type", out var type) && type.GetString() == "TelegramPriceReference" &&
+                    root.TryGetProperty("AvailableColors", out var colors) && colors.ValueKind == JsonValueKind.Array)
+                    return colors.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String)
+                        .Select(x => x.GetString()!).ToArray();
+            }
+            catch (JsonException) { }
+            return null;
+        }
+
         public async Task<Result<CarDto>> GetCarDetail(long carId)
         {
             var car = await carRepository.GetAll()
