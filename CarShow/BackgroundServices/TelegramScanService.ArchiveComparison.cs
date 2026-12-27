@@ -322,9 +322,10 @@ public sealed partial class TelegramScanService
                      .ThenBy(x => x.MinPriceBillion).ThenBy(x => x.MaxPriceBillion))
         {
             var car = CreateReferenceCar(row, now, displays[row]);
-            var baseSlug = car.Slug;
-            for (var suffix = 2; cars.ContainsKey(car.Slug); suffix++)
-                car.Slug = baseSlug + "-" + suffix.ToString(CultureInfo.InvariantCulture);
+            // Never publish multiple references under numeric suffixes for an identical raw identity.
+            // Abort before the transaction so the previous published snapshot remains intact.
+            if (cars.ContainsKey(car.Slug))
+                throw new InvalidOperationException($"Conflicting archive reference identity: {car.Slug}");
             cars.Add(car.Slug, car);
             identities.Add(car.Slug, row);
         }
