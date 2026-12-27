@@ -67,10 +67,12 @@ namespace CarShow.BackgroundServices
                 if (technicalLines.Length > 0) name += " " + string.Join(" ", technicalLines);
                 name = Regex.Replace(name, @"^(?:فروش|موجودی)\s+|\s+(?:روز|موجود|برج|فردا|صفر)\s*$", "").Trim();
                 if ((!Regex.IsMatch(name, @"\p{L}") && !Regex.IsMatch(name, @"^(?:207|206|405|301)$")) || name.Length < 2) continue;
-                var identity = SplitArchiveIdentity(name, null);
+                // Paint words are extracted from BlockEvidence, never from the technical identity.
+                var identityName = ReferenceColorResolver.StripIdentityColor(name);
+                var identity = SplitArchiveIdentity(identityName, null);
                 if (catalogModels != null)
                 {
-                    var normalized = CleanArchiveIdentity(name);
+                    var normalized = CleanArchiveIdentity(identityName);
                     normalized = Regex.Replace(normalized, @"^ایکس\s*33\s+x33(?=\s|$)", "ایکس 33");
                     var matched = ResolveCatalogModel(normalized, catalogModels);
                     if (matched != null && normalized.StartsWith(matched + " ", StringComparison.Ordinal))
@@ -91,7 +93,7 @@ namespace CarShow.BackgroundServices
             var payload = ExtractArchive(message, models);
             return payload with { Vehicles = payload.Vehicles.Select(vehicle =>
             {
-                var name = CleanArchiveIdentity(vehicle.Evidence);
+                var name = CleanArchiveIdentity(ReferenceColorResolver.StripIdentityColor(vehicle.Evidence));
                 name = Regex.Replace(name, @"^207(?=\p{L})", "207 ");
                 var model = ResolveCatalogModel(name, models);
                 if (model == null) return vehicle;
