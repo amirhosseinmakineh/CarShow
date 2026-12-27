@@ -18,6 +18,32 @@ internal static class ArchiveComparisonChecks
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        // 21.4: body-paint evidence belongs to one vehicle block, not to the catalog identity.
+        var painted = ReferenceColorResolver.ResolveEvidence("مزدا EZ60 بادمجانی مدل 1405\\nقیمت 20000");
+        check(painted.Color == "بادمجانی" && painted.Source == "ArchiveEvidence",
+            "21.4 header paint extracted from the specific vehicle");
+        check(ReferenceColorResolver.StripIdentityColor("مزدا ez60 بادمجانی") == "مزدا ez60",
+            "21.4 paint is not a technical trim");
+        check(ReferenceColorResolver.ResolveEvidence("مزدا ez60\\nرنگ داخل: مشکی\\nقیمت 20000").Source == "DefaultWhite",
+            "21.4 cabin color never becomes body paint");
+        check(ReferenceColorResolver.ResolveEvidence("مزدا ez60\\nبدون رنگ\\nقیمت 20000").Source == "DefaultWhite",
+            "21.4 accident free phrase is not a paint color");
+        check(ReferenceColorResolver.ResolveEvidence("مزدا ez60\\nرنگ بدنه: سفید صدفی").Color == "سفید صدفی",
+            "21.4 compound pearl white");
+        check(ReferenceColorResolver.ResolveEvidence("پژو 207\\nقیمت 3000").Color == "سفید",
+            "21.4 missing paint defaults to white");
+        var multiPaint = ReferenceColorResolver.ResolveEvidence(
+            "خودرو الف\\nرنگ: سفید\\nقیمت 3000" + '\\u001f' + "خودرو الف\\nرنگ: مشکی\\nقیمت 3010");
+        check(multiPaint.Color == "چند رنگ" && multiPaint.AvailableColors.Length == 2,
+            "21.4 multiple genuine ad colors never collapse to arbitrary white");
+        check(ReferenceColorResolver.Combine(new[] { multiPaint,
+            ReferenceColorResolver.ResolveEvidence("خودرو ب\\nقیمت 2900") }).AvailableColors.Length == 2,
+            "21.4 default-white advertisements cannot invent an observed color");
+        var paintedParser = ParserService.ExtractArchive("مزدا EZ60 بادمجانی مدل 1405\\n20000").Vehicles;
+        check(paintedParser.Count == 1 && !paintedParser[0].DisplayName!.Contains("بادمجانی")
+            && paintedParser[0].BlockEvidence!.Contains("بادمجانی"),
+            "21.4 parser removes paint only from identity, preserving ad evidence");
+
         // 21.5: reviewed identities from the 27 December production scan (not raw ad text).
         var knownGearboxes = new (string Model, string Trim, int Year, string Type)[]
         {
@@ -431,10 +457,14 @@ internal static class ArchiveComparisonChecks
         {
             command.CommandText = sql;
             await using var reader = await command.ExecuteReaderAsync(ct);
-            // The SQL supplies raw gearbox counts; the two computed fields are resolved by C#.
+            // The SQL supplies raw gearbox counts and per-block paint evidence; resolved public fields are computed by C#.
             var resultProperties = typeof(ArchiveComparisonResult).GetProperties();
             var resultOrdinals = resultProperties.Select(property =>
-                property.Name is nameof(ArchiveComparisonResult.Transmission) or nameof(ArchiveComparisonResult.TransmissionSource)
+                property.Name is nameof(ArchiveComparisonResult.Transmission)
+                    or nameof(ArchiveComparisonResult.TransmissionSource)
+                    or nameof(ArchiveComparisonResult.Color)
+                    or nameof(ArchiveComparisonResult.ColorSource)
+                    or nameof(ArchiveComparisonResult.AvailableColors)
                     ? -1 : reader.GetOrdinal(property.Name)).ToArray();
             var displayTrim = reader.GetOrdinal("تیپ از آرشیو");
             var displayYear = reader.GetOrdinal("سال ساخت میلادی");
@@ -449,8 +479,19 @@ internal static class ArchiveComparisonChecks
                     reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.AutomaticCount))),
                     reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.ManualCount))),
                     reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.UnresolvedTransmissionEvidenceCount))));
+                var paint = ReferenceColorResolver.ResolveEvidence(
+                    reader.IsDBNull(reader.GetOrdinal("ColorEvidence"))
+                        ? null : reader.GetString(reader.GetOrdinal("ColorEvidence")));
                 manualRows.Add(Key(resultOrdinals.Select((ordinal, index) => ordinal < 0
-                    ? resultProperties[index].Name == nameof(ArchiveComparisonResult.Transmission) ? gearbox.Transmission : gearbox.Source
+                    ? resultProperties[index].Name switch
+                    {
+                        nameof(ArchiveComparisonResult.Transmission) => gearbox.Transmission,
+                        nameof(ArchiveComparisonResult.TransmissionSource) => gearbox.Source,
+                        nameof(ArchiveComparisonResult.Color) => paint.Color,
+                        nameof(ArchiveComparisonResult.ColorSource) => paint.Source,
+                        nameof(ArchiveComparisonResult.AvailableColors) => JsonSerializer.Serialize(paint.AvailableColors),
+                        _ => null
+                    }
                     : reader.IsDBNull(ordinal) ? null : Convert.ToString(reader.GetValue(ordinal), CultureInfo.InvariantCulture))));
                 displayFieldsMatch &= reader.GetString(displayTrim) == reader.GetString(trim)
                     && reader.GetInt32(displayYear) == reader.GetInt32(year);
@@ -1093,6 +1134,48 @@ internal static class ArchiveComparisonChecks
             });
             var detail = JsonSerializer.SerializeToElement(await service.GetCarDetail(electricCar.Id));
             check(detail.ToString().Contains("SingleSpeed", StringComparison.Ordinal), "21.5 detail endpoint includes electric gearbox");
+        }
+
+        // 21.4: verify real SQL aggregation, unchanged reference pricing and public API persistence.
+        await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
+        await AddAd("مزدا ez60", "بادمجانی", "2026", "20900",
+            blockEvidence: "مزدا ez60 بادمجانی مدل 2026\\nقیمت 20900");
+        await AddAd("مزدا ez60", "", "2026", "20900",
+            blockEvidence: "مزدا ez60\\nرنگ: سفید\\nقیمت 20900");
+        await AddAd("مزدا ez60", "", "2026", "20900",
+            blockEvidence: "مزدا ez60\\nرنگ داخل: مشکی\\nقیمت 20900");
+        await AddAd("خودرو بی رنگ", "نسخه", "2026", "3300",
+            blockEvidence: "خودرو بی رنگ نسخه\\nقیمت 3300");
+        var colorScan = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
+        var colorGroups = colorScan.GetProperty("Groups").EnumerateArray().ToArray();
+        var mazdaPaint = colorGroups.Single(x => x.GetProperty("Model").GetString() == "مزدا ez60");
+        check(mazdaPaint.GetProperty("TotalCount").GetInt32() == 3 &&
+              mazdaPaint.GetProperty("ReferencePriceToman").GetInt64() == 20900000000L &&
+              mazdaPaint.GetProperty("Color").GetString() == "چند رنگ" &&
+              mazdaPaint.GetProperty("AvailableColors").GetArrayLength() == 2,
+            "21.4 SQL strips color from identity, preserves sample count and price, reports both observed colors");
+        check(colorScan.GetProperty("References").EnumerateArray().Any(x =>
+            x.GetProperty("ModelName").GetString() == "مزدا ez60" &&
+            x.GetProperty("ColorSource").GetString() == "MultipleColors"),
+            "21.4 admin reference list includes body-color provenance");
+        await using (var context = new CarShowContext(options))
+        {
+            var service = new CarService(new BaseRepository<long, Car>(context), new BaseRepository<long, Tip>(context),
+                new BaseRepository<long, CarModel>(context), new BaseRepository<long, Company>(context),
+                new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                    { ["ConnectionStrings:CarShow"] = sqlConnection.ConnectionString }).Build());
+            var car = await context.Cars.SingleAsync(x => x.IsReferenceApproved && x.Name.Contains("mazda"), ct);
+            using var metadata = JsonDocument.Parse(car.Description);
+            check(metadata.RootElement.GetProperty("ColorSource").GetString() == "MultipleColors" &&
+                  metadata.RootElement.GetProperty("AvailableColors").GetArrayLength() == 2,
+                "21.4 persisted reference colors survive scanner refresh");
+            var list = await service.GetAllCars(null, null, null, 100, 0);
+            check(list.Any(x => x.Color == "چند رنگ" && x.AvailableColors?.Length == 2),
+                "21.4 public list API exposes observed colors");
+            var detail = JsonSerializer.SerializeToElement(await service.GetCarDetail(car.Id));
+            check(detail.ToString().Contains("بادمجانی", StringComparison.Ordinal) &&
+                  detail.ToString().Contains("سفید", StringComparison.Ordinal),
+                "21.4 detail API exposes available paint choices");
         }
 
         beforeSqlFailure = await ReadCarsAsync(options, ct);
