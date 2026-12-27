@@ -16,6 +16,9 @@ namespace CarShow.ApplicationService.Contract.Dtos.CarDto
         public string SourceUrl { get; set; } = string.Empty;
         public DateTime LastUpdated { get; set; }
         public string tipName { get; set; } = string.Empty;
+        public string? Condition { get; set; }
+        public int? MinMileage { get; set; }
+        public int? MaxMileage { get; set; }
         public string? Transmission { get; set; }
         public string? TransmissionSource { get; set; }
         public string? Color { get; set; }

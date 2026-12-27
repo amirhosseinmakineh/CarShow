@@ -194,7 +194,7 @@ CROSS APPLY
 CROSS APPLY (SELECT
     CAST(CASE WHEN ISNULL(IsSale,0) = 0 OR LegacyNonFullSale = 1 OR SaleStatus IN ('Sold','NonFullSale','Wanted') THEN 1 ELSE 0 END AS bit) AS NotAvailable,
     CAST(CASE WHEN Condition = 'Used' OR Mileage > 0 OR LegacyUsed = 1 THEN 1 ELSE 0 END AS bit) AS IsUsed,
-    CAST(CASE WHEN ISNULL(Condition,'Unknown') NOT IN ('Zero','Used') AND ISNULL(Mileage,0) <= 0 AND LegacyUsed = 0 THEN 1 ELSE 0 END AS bit) AS ConditionUnconfirmed,
+    CAST(CASE WHEN ISNULL(Condition,'Unknown') NOT IN ('Zero','Used') AND (Mileage IS NULL OR Mileage < 0) AND LegacyUsed = 0 THEN 1 ELSE 0 END AS bit) AS ConditionUnconfirmed,
     CAST(CASE WHEN ISNULL(Model,'') IN (N'',N'صفر',N'خودرو',N'ماشین',N'فروش',N'قیمت',N'کارکرده') OR (Model IN (N'207',N'پژو 207') AND ISNULL(Transmission,'Unknown') = 'Unknown') THEN 1 ELSE 0 END AS bit) AS InvalidIdentity,
     CAST(CASE WHEN PriceBillion IS NULL OR PriceBillion <= 0 OR PriceBillion >= 1000 OR Proof.PriceEvidenceMissing = 1 THEN 1 ELSE 0 END AS bit) AS InvalidPrice,
     Proof.PriceEvidenceMissing,
@@ -211,7 +211,7 @@ CROSS APPLY (SELECT
 
 WITH Duplicates AS (
     SELECT IsDuplicate, ROW_NUMBER() OVER (PARTITION BY Model, Trim, Year, PriceBillion,
-        COALESCE(NULLIF(BlockEvidence,N''),OriginalText) ORDER BY NotAvailable, IsUsed, InvalidIdentity, InvalidPrice, InvalidYear, ConditionUnconfirmed, Id, VehicleIndex) AS DuplicateRank
+        COALESCE(NULLIF(BlockEvidence,N''),OriginalText) ORDER BY NotAvailable, InvalidIdentity, InvalidPrice, InvalidYear, ConditionUnconfirmed, IsUsed DESC, Id, VehicleIndex) AS DuplicateRank
     FROM #Validation WHERE NULLIF(TRIM(COALESCE(NULLIF(BlockEvidence,N''),OriginalText)),N'') IS NOT NULL
 )
 UPDATE Duplicates SET IsDuplicate = 1 WHERE DuplicateRank > 1;
@@ -255,6 +255,9 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
             THEN CONCAT(Trim, N' دنده')
         ELSE Trim END) AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim,
     Year, PriceBillion, ChannelUsername, Transmission, BlockEvidence,
+    CAST(CASE WHEN IsUsed = 1 THEN 'Used' WHEN ConditionUnconfirmed = 1 THEN 'Unknown'
+        ELSE 'Zero' END AS varchar(7)) AS ReferenceCondition,
+    CASE WHEN IsUsed = 1 AND Mileage > 0 THEN Mileage END AS ConfirmedMileage,
     CASE WHEN ISNULL(Transmission, 'Unknown') NOT IN ('Automatic','Manual')
          AND (Evidence.TextValue LIKE N'%اتومات%' OR Evidence.TextValue LIKE N'% اتو %'
               OR Evidence.TextValue LIKE N'%خودکار%' OR Evidence.TextValue LIKE N'%دنده%'
@@ -267,7 +270,7 @@ FROM (SELECT * FROM #Validation WHERE Reason = 'Eligible') AS Eligible
 CROSS APPLY (SELECT N' ' + LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
     CONCAT(Model, N' ', Trim, N' ', BlockEvidence), NCHAR(8204), N' '),
     NCHAR(10), N' '), NCHAR(13), N' '), N'ي', N'ی'), N'ك', N'ک'), N'/', N' ')) + N' ' AS TextValue) Evidence;
-CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim) INCLUDE (PriceBillion);
+CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim, ReferenceCondition) INCLUDE (PriceBillion);
 
 SELECT DISTINCT CAST(CASE WHEN N.ModelKey IN (N'207',N'پژو 207') THEN N'207' ELSE N.ModelKey END AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS ModelKey,
         CAST(N.TrimKey AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS TrimKey
@@ -286,10 +289,10 @@ SELECT DISTINCT CAST(CASE WHEN N.ModelKey IN (N'207',N'پژو 207') THEN N'207' 
     WHERE C.IsDelete = 0 AND N.ModelKey <> N'' AND N.TrimKey <> N'';
 CREATE INDEX IX_CatalogIdentity ON #CatalogIdentityTrims(ModelKey, TrimKey);
 
-SELECT Model, Trim, Year, COUNT(*) AS Samples,
+SELECT Model, Trim, Year, ReferenceCondition, COUNT(*) AS Samples,
     MIN(PriceBillion) AS MinPrice, MAX(PriceBillion) AS MaxPrice
-INTO #ObservedTrims FROM #Eligible GROUP BY Model, Trim, Year;
-CREATE INDEX IX_Observed ON #ObservedTrims(Model, Year, Trim);
+INTO #ObservedTrims FROM #Eligible GROUP BY Model, Trim, Year, ReferenceCondition;
+CREATE INDEX IX_Observed ON #ObservedTrims(Model, Year, Trim, ReferenceCondition);
 
 SELECT ModelKey, TrimKey INTO #IdentityCandidates FROM #CatalogIdentityTrims
 UNION
@@ -382,7 +385,8 @@ WITH IdentityResolved AS
 (
     SELECT E.Model,
         COALESCE(Match.TrimKey, E.Trim) AS Trim,
-        E.Year, E.PriceBillion, E.ChannelUsername, E.Transmission, E.UnresolvedTransmissionEvidence, E.BlockEvidence
+        E.Year, E.PriceBillion, E.ChannelUsername, E.Transmission, E.UnresolvedTransmissionEvidence, E.BlockEvidence,
+        E.ReferenceCondition, E.ConfirmedMileage
     FROM #Eligible E
     OUTER APPLY
     (
@@ -405,6 +409,7 @@ WITH IdentityResolved AS
               (
                   SELECT 1 FROM #ObservedTrims B
                   WHERE B.Model = E.Model AND B.Year = E.Year AND B.Trim = T.TrimKey
+                    AND B.ReferenceCondition = E.ReferenceCondition
                     AND B.Samples >= 3
                     AND E.PriceBillion < B.MinPrice * 1.015
                     AND B.MaxPrice < E.PriceBillion * 1.015
@@ -418,11 +423,11 @@ Ranked AS
         *,
         COUNT(*) OVER
         (
-            PARTITION BY Model, Trim, Year
+            PARTITION BY Model, Trim, Year, ReferenceCondition
         ) AS TotalCount,
         ROW_NUMBER() OVER
         (
-            PARTITION BY Model, Trim, Year
+            PARTITION BY Model, Trim, Year, ReferenceCondition
             ORDER BY PriceBillion
         ) AS PriceRank
     FROM IdentityResolved
@@ -433,6 +438,9 @@ PriceStatistics AS
         Model,
         Trim,
         Year,
+        ReferenceCondition,
+        MIN(ConfirmedMileage) AS MinMileage,
+        MAX(ConfirmedMileage) AS MaxMileage,
         MAX(TotalCount) AS TotalCount,
         COUNT(DISTINCT NULLIF(TRIM(ChannelUsername), N'')) AS IndependentSourceCount,
         SUM(CASE WHEN Transmission = 'Automatic' THEN 1 ELSE 0 END) AS AutomaticCount,
@@ -453,7 +461,7 @@ PriceStatistics AS
             END
         ) AS MedianPrice
     FROM Ranked
-    GROUP BY Model, Trim, Year
+    GROUP BY Model, Trim, Year, ReferenceCondition
 ),
 -- A singleton is still eligible under the existing business rule. A
 -- conservative review gate stops gross outliers only when at least two
@@ -469,6 +477,7 @@ PeerRanges AS
             MIN(X.AveragePrice) AS PeerMinPrice, MAX(X.AveragePrice) AS PeerMaxPrice
         FROM PriceStatistics X
         WHERE X.Model = F.Model AND X.Year = F.Year AND X.Trim <> F.Trim
+          AND X.ReferenceCondition = F.ReferenceCondition
           AND X.MaxPrice < X.MinPrice * 1.015
     ) P
 ),
@@ -511,6 +520,8 @@ SELECT
     F.Trim,
     F.Year,
     F.Year - 621 AS PersianYear,
+    F.ReferenceCondition AS Condition,
+    F.MinMileage, F.MaxMileage,
     F.TotalCount,
     F.TotalCount AS ValidCount,
     0 AS RemovedCount,
@@ -670,6 +681,6 @@ OUTER APPLY
       AND LOWER(TRANSLATE(TRIM(RegisteredCompany.Name), N'يك', N'یک'))
         = LOWER(TRANSLATE(TRIM(Resolved.CompanyName), N'يك', N'یک'))
 ) AS Company
-ORDER BY F.TotalCount DESC, F.CleanModel, F.Trim, F.Year DESC;
+ORDER BY F.TotalCount DESC, F.CleanModel, F.Trim, F.Year DESC, F.ReferenceCondition;
 
 SELECT Id AS ArchiveId, ChannelUsername, TelegramMessageId, VehicleIndex, Model, Trim, RawYear, Year, RawPrice, PriceBillion, Condition, Mileage, SaleStatus, Transmission, Reason, NotAvailable, IsUsed, ConditionUnconfirmed, InvalidIdentity, InvalidPrice, PriceEvidenceMissing, InvalidYear, IsDuplicate FROM #Validation ORDER BY Id, VehicleIndex;
