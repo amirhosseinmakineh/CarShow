@@ -21,13 +21,13 @@ internal static class ReferenceTransmissionResolver
             return ("Manual", "ModelSpecification");
 
         if (year is >= 2025 and <= 2026 &&
-            Regex.IsMatch(identity, @"^(?:فونیکس )?fx (?:برقی|ev)(?: |$)"))
+            Regex.IsMatch(identity, @"^(?:(?:فونیکس )?fx (?:برقی|ev)|مزدا (?:ای زد )?ez ?60)(?: |$)"))
             return ("SingleSpeed", "ModelSpecification");
 
         // All listed transmission choices in these specific local variants are automatic;
         // the detailed mechanism (CVT, DCT, AT) is intentionally not guessed.
         if (year is >= 2024 and <= 2026 && Regex.IsMatch(identity,
-            @"^(?:(?:فونیکس )?اریزو ?8|(?:فونیکس )?تیگو ?7 پرو ?مکس|فونیکس fx|(?:جک |کی ام سی |kmc |جی سون )j7|(?:جک |کی ام سی |kmc )sr3|لوکانو l8|هایما (?:s7 پرو|اس ?7 پرو|s8|8s|اس ?8)|چانگان (?:cs ?55|uni ?t)|(?:بهمن موتور |بهمن )g9|دیگ[ین]ن?یتی پرایم|دیگنیتی پرایم|فیدلیتی پرستیژ)(?: |$)"))
+            @"^(?:(?:فونیکس )?اریزو ?8|(?:فونیکس )?تیگو ?7 پرو ?مکس|فونیکس fx|(?:جک |کی ام سی |kmc |جی سون )j7|(?:جک |کی ام سی |kmc )sr3|لوکانو l8|هایما (?:s7 پرو|اس ?7 پرو|s8|8s|اس ?8)|چانگان (?:cs ?55|uni ?t)|(?:بهمن موتور |بهمن )g9|دیگینیتی پرایم|دیگنیتی پرایم|فیدلیتی پرستیژ)(?: |$)"))
             return ("Automatic", "ModelSpecification");
         if (year is >= 2021 and <= 2026 && Regex.IsMatch(identity, @"^فیدلیتی (?:نیو )?پرایم(?: |$)"))
             return ("Automatic", "ModelSpecification");
@@ -42,7 +42,25 @@ internal static class ReferenceTransmissionResolver
             return ("Automatic", "ModelSpecification");
         if (year == 2026 && Regex.IsMatch(identity, @"^(?:تویوتا )?(?:رافور|rav4) (?:فلکشیب|فلگشیپ|لاکچری)(?: |$)"))
             return ("Automatic", "ModelSpecification");
+        if (year == 2025 && Regex.IsMatch(identity,
+            @"^(?:(?:هیوندای )?سوناتا هرمس|(?:میتسوبیشی )?اکلیپس (?:کراس|داخل)|(?:تویوتا )?کرولا کراس فیس جدید نامی|(?:تویوتا )?وایلندر|(?:کمیاب )?تویوتا ونزا)(?: |$)"))
+            return ("Automatic", "ModelSpecification");
+        if (year is >= 2024 and <= 2025 &&
+            Regex.IsMatch(identity, @"^(?:تویوتا )?لوین (?:ساتیار|معین|هیبرید)(?: |$)"))
+            return ("Automatic", "ModelSpecification");
         return ("Unknown", "Unknown");
+    }
+
+    // Consolidation only transfers gearbox evidence, never price or sample counts.
+    internal static (string Transmission, string Source) Combine(IEnumerable<ArchiveComparisonResult> rows)
+    {
+        var items = rows.ToArray();
+        if (items.Any(x => x.TransmissionSource == "Conflict")) return ("Unknown", "Conflict");
+        var known = items.Where(x => x.Transmission != "Unknown").ToArray();
+        if (known.Select(x => x.Transmission).Distinct().Count() > 1) return ("Unknown", "Conflict");
+        if (known.Length == 0) return ("Unknown", "Unknown");
+        return (known[0].Transmission,
+            known.Any(x => x.TransmissionSource == "ArchiveEvidence") ? "ArchiveEvidence" : "ModelSpecification");
     }
 
     private static string Normalize(string value)
