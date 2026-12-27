@@ -67,6 +67,9 @@ public sealed partial class TelegramScanService
                 Trim = reader.GetString(trim),
                 Year = reader.GetInt32(year),
                 PersianYear = reader.GetInt32(persianYear),
+                Condition = reader.GetString(reader.GetOrdinal(nameof(ArchiveComparisonResult.Condition))),
+                MinMileage = reader.IsDBNull(reader.GetOrdinal(nameof(ArchiveComparisonResult.MinMileage))) ? null : reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.MinMileage))),
+                MaxMileage = reader.IsDBNull(reader.GetOrdinal(nameof(ArchiveComparisonResult.MaxMileage))) ? null : reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.MaxMileage))),
                 TotalCount = reader.GetInt32(totalCount),
                 ValidCount = reader.GetInt32(validCount),
                 RemovedCount = reader.GetInt32(removedCount),
@@ -173,6 +176,9 @@ public sealed partial class TelegramScanService
                 IndependentMultiSource = approved.Count(x => x.IndependentSourceCount > 1),
                 SameChannelMultipleSamples = approved.Count(x => x.ValidCount > 1 && x.IndependentSourceCount <= 1),
                 SingleSampleWithoutPeerRange = approved.Count(x => x.ValidCount == 1 && x.PeerGroupCount < 2),
+                Zero = approved.Count(x => x.Condition == "Zero"),
+                Used = approved.Count(x => x.Condition == "Used"),
+                UnknownCondition = approved.Count(x => x.Condition == "Unknown"),
                 MissingCompany = approved.Count(x => !x.CompanyId.HasValue),
                 MissingCatalogModel = approved.Count(x => string.IsNullOrWhiteSpace(x.CatalogModelName))
             },
@@ -200,8 +206,9 @@ public sealed partial class TelegramScanService
                 TipName = displays[x].Trim,
                 Year = x.Year.ToString(CultureInfo.InvariantCulture),
                 AdvertisementCount = x.ValidCount,
-                CanonicalIdentity = CanonicalReferenceIdentity(x.Model, x.Trim, x.Year),
+                CanonicalIdentity = CanonicalReferenceIdentity(x.Model, x.Trim, x.Year, x.Condition),
                 x.ReferencePriceBillion,
+                x.Condition, x.MinMileage, x.MaxMileage,
                 x.Transmission,
                 x.TransmissionSource,
                 x.Color,
@@ -220,6 +227,7 @@ public sealed partial class TelegramScanService
                 Name = (x.Model + " " + x.Trim).Trim(),
                 Year = x.Year.ToString(CultureInfo.InvariantCulture),
                 x.Status,
+                x.Condition, x.MinMileage, x.MaxMileage,
                 Reason = x.Status,
                 AdvertisementCount = x.TotalCount
             }).ToList()
@@ -259,7 +267,7 @@ public sealed partial class TelegramScanService
     {
         var output = new List<ArchiveComparisonResult>();
         var decisions = new List<SecondaryDecision>();
-        foreach (var group in rows.GroupBy(x => (x.CompanyId, x.CompanyName, x.Year, Identity: CanonicalReferenceIdentity(x.Model, x.Trim, x.Year))))
+        foreach (var group in rows.GroupBy(x => (x.CompanyId, x.CompanyName, x.Year, Identity: CanonicalReferenceIdentity(x.Model, x.Trim, x.Year, x.Condition))))
         {
             var items = group.ToList();
             if (items.Count == 1) { output.Add(items[0]); continue; }
@@ -309,7 +317,7 @@ public sealed partial class TelegramScanService
         var cars = new Dictionary<string, Car>(StringComparer.Ordinal);
         var identities = new Dictionary<string, ArchiveComparisonResult>(StringComparer.Ordinal);
         foreach (var row in approved.OrderBy(x => x.Model, StringComparer.Ordinal)
-                     .ThenBy(x => x.Trim, StringComparer.Ordinal).ThenBy(x => x.Year)
+                     .ThenBy(x => x.Trim, StringComparer.Ordinal).ThenBy(x => x.Year).ThenBy(x => x.Condition, StringComparer.Ordinal)
                      .ThenBy(x => x.TotalCount).ThenBy(x => x.ReferencePriceToman)
                      .ThenBy(x => x.MinPriceBillion).ThenBy(x => x.MaxPriceBillion))
         {
@@ -320,6 +328,13 @@ public sealed partial class TelegramScanService
             cars.Add(car.Slug, car);
             identities.Add(car.Slug, row);
         }
+
+        // Legacy slugs predate condition grouping. A legacy record can only
+        // keep its ID when exactly one new reference corresponds to it. When
+        // split, preserve its dependent history as inactive and copy only its photo.
+        var legacyCandidates = identities.GroupBy(x => ReferenceSlug(x.Value.Model, x.Value.Trim,
+                x.Value.Year.ToString(CultureInfo.InvariantCulture), null))
+            .ToDictionary(g => g.Key, g => g.Select(x => x.Key).ToArray(), StringComparer.Ordinal);
 
         await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
@@ -409,28 +424,35 @@ public sealed partial class TelegramScanService
             var images = new HashSet<string>(StringComparer.Ordinal);
             var companies = new HashSet<string>(StringComparer.Ordinal);
             var reused = new Dictionary<string, Car>(StringComparer.Ordinal);
-            foreach (var old in existing)
+            foreach (var old in existing.OrderByDescending(x => cars.ContainsKey(x.Car.Slug)))
             {
                 ct.ThrowIfCancellationRequested();
                 var protectedByRelationship = old.HasPriceHistory || old.HasOrders;
-                var slug = cars.ContainsKey(old.Car.Slug) ? old.Car.Slug : ReadLegacyReferenceSlug(old.Car.Description);
+                var (metadataSlug, conditionAware) = ReadReferenceSlug(old.Car.Description);
+                string[] candidates = cars.ContainsKey(old.Car.Slug) ? new[] { old.Car.Slug }
+                    : metadataSlug is not null && cars.ContainsKey(metadataSlug) ? new[] { metadataSlug }
+                    : !conditionAware && legacyCandidates.TryGetValue(metadataSlug ?? old.Car.Slug, out var matches)
+                        ? matches : Array.Empty<string>();
                 var active = false;
-                if (slug is not null && cars.TryGetValue(slug, out var replacement))
+                foreach (var slug in candidates)
                 {
+                    var replacement = cars[slug];
                     if (!string.IsNullOrWhiteSpace(old.Car.ImageName)
                         && !old.Car.ImageName.StartsWith("/images/cars/model-", StringComparison.Ordinal)
                         && images.Add(slug))
                         replacement.ImageName = old.Car.ImageName;
                     // If the latest catalog resolved the model but not the company,
                     // an old company ID must not override that explicit ambiguity.
-                    // Preserve historical/manual company associations only when the
-                    // model itself is still missing from the catalog.
-                    if (replacement.CompanyId is null && old.Car.CompanyId is not null &&
+                    if (candidates.Length == 1 && replacement.CompanyId is null && old.Car.CompanyId is not null &&
                         string.IsNullOrWhiteSpace(identities[slug].CatalogModelName) && companies.Add(slug))
                         replacement.CompanyId = old.Car.CompanyId;
 
-                    // Keep the ID of an exact match with dependent history or orders.
-                    if (protectedByRelationship)
+                    // A mixed historical price must never become either new condition's history.
+                    // An inactive legacy record may have been retired by a
+                    // previous split. It must not be reattached when one of the
+                    // new condition groups disappears in a later scan.
+                    if (protectedByRelationship && candidates.Length == 1 &&
+                        (conditionAware || (old.Car.IsReferenceApproved && !old.Car.IsDelete)))
                         active = reused.TryAdd(slug, old.Car);
                 }
 
@@ -497,7 +519,7 @@ public sealed partial class TelegramScanService
     private static Car CreateReferenceCar(ArchiveComparisonResult row, DateTime now, DisplayIdentity display) => new()
     {
         Name = CleanApprovedCarName(display.Model, display.Trim),
-        Slug = ReferenceSlug(row.Model, row.Trim, row.Year.ToString(CultureInfo.InvariantCulture)),
+        Slug = ReferenceSlug(row.Model, row.Trim, row.Year.ToString(CultureInfo.InvariantCulture), row.Condition),
         MarketPrice = row.ReferencePriceToman!.Value,
         IsReferenceApproved = true,
         IsDelete = false,
@@ -511,10 +533,11 @@ public sealed partial class TelegramScanService
             IdentityModel = row.Model,
             TipName = display.Trim,
             IdentityTrim = row.Trim,
-            CanonicalIdentity = CanonicalReferenceIdentity(row.Model, row.Trim, row.Year),
+            CanonicalIdentity = CanonicalReferenceIdentity(row.Model, row.Trim, row.Year, row.Condition),
             Year = row.Year.ToString(CultureInfo.InvariantCulture),
             YearCalendar = "Gregorian",
             row.PersianYear,
+            row.Condition, row.MinMileage, row.MaxMileage,
             row.Transmission,
             row.TransmissionSource,
             row.Color,
@@ -678,26 +701,26 @@ public sealed partial class TelegramScanService
     private static DisplayIdentity CleanPublicDisplay(DisplayIdentity value)
         => new(CleanPublicLabel(value.Model), CleanPublicLabel(value.Trim));
 
-    internal static string CanonicalReferenceIdentity(string model, string trim, int year)
+    internal static string CanonicalReferenceIdentity(string model, string trim, int year, string condition = "Unknown")
     {
         // Use raw technical tokens, never catalog-derived shortening, for future comparisons.
         var identity = NormalizeReferenceDisplay(model, trim, new(model, trim));
-        return JsonSerializer.Serialize(new[] { identity.Model, identity.Trim, year.ToString(CultureInfo.InvariantCulture) });
+        return JsonSerializer.Serialize(new[] { identity.Model, identity.Trim, year.ToString(CultureInfo.InvariantCulture), condition });
     }
 
     private static string LookupKey(string name) => name.Trim().Replace('ي', 'ی').Replace('ك', 'ک')
         .ToUpperInvariant();
 
-    private static string ReferenceSlug(string model, string trim, string year)
+    private static string ReferenceSlug(string model, string trim, string year, string? condition)
     {
-        var identity = JsonSerializer.SerializeToUtf8Bytes(new[] { model, trim, year });
+        var identity = JsonSerializer.SerializeToUtf8Bytes(condition is null ? new[] { model, trim, year } : new[] { model, trim, year, condition });
         return "archive-" + Convert.ToHexStringLower(SHA256.HashData(identity));
     }
 
-    private static string? ReadLegacyReferenceSlug(string description)
+    private static (string? Slug, bool ConditionAware) ReadReferenceSlug(string description)
     {
         if (string.IsNullOrWhiteSpace(description))
-            return null;
+            return (null, false);
         try
         {
             using var document = JsonDocument.Parse(description);
@@ -706,12 +729,18 @@ public sealed partial class TelegramScanService
                 root.TryGetProperty("ModelName", out var model) && model.ValueKind == JsonValueKind.String &&
                 root.TryGetProperty("TipName", out var trim) && trim.ValueKind == JsonValueKind.String &&
                 root.TryGetProperty("Year", out var year) && year.ValueKind is JsonValueKind.String or JsonValueKind.Number)
-                return ReferenceSlug(root.TryGetProperty("IdentityModel", out var identityModel) && identityModel.ValueKind == JsonValueKind.String ? identityModel.GetString()! : model.GetString()!, root.TryGetProperty("IdentityTrim", out var identityTrim) && identityTrim.ValueKind == JsonValueKind.String ? identityTrim.GetString()! : trim.GetString()!, year.ToString());
+            {
+                var condition = root.TryGetProperty("Condition", out var conditionField)
+                        && conditionField.ValueKind == JsonValueKind.String
+                    ? conditionField.GetString() : null;
+                if (condition is not ("Zero" or "Used" or "Unknown")) condition = null;
+                return (ReferenceSlug(root.TryGetProperty("IdentityModel", out var identityModel) && identityModel.ValueKind == JsonValueKind.String ? identityModel.GetString()! : model.GetString()!, root.TryGetProperty("IdentityTrim", out var identityTrim) && identityTrim.ValueKind == JsonValueKind.String ? identityTrim.GetString()! : trim.GetString()!, year.ToString(), condition), condition is not null);
+            }
         }
         catch (JsonException)
         {
             // Manually entered descriptions may be plain text.
         }
-        return null;
+        return (null, false);
     }
 }

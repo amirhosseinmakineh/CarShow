@@ -9,6 +9,9 @@ public sealed record ArchiveComparisonResult
     public string Trim { get; init; } = string.Empty;
     public int Year { get; init; }
     public int PersianYear { get; init; }
+    public string Condition { get; init; } = "Unknown";
+    public int? MinMileage { get; init; }
+    public int? MaxMileage { get; init; }
     public int TotalCount { get; init; }
     public int ValidCount { get; init; }
     public int RemovedCount { get; init; }
