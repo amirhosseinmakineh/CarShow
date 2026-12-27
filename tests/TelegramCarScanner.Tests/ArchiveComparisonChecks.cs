@@ -1056,13 +1056,14 @@ internal static class ArchiveComparisonChecks
             "21.5 scan references include transmission");
         await using (var context = new CarShowContext(options))
         {
-            var cars = await context.Cars.Where(x => x.IsReferenceApproved && !x.IsDelete).ToListAsync(ct);
+            var gearboxCars = await context.Cars.Where(x => x.IsReferenceApproved && !x.IsDelete).ToListAsync(ct);
             var expected = new Dictionary<string, string> { ["اریزو 8"] = "Automatic", ["کی ام سی t8"] = "Manual",
                 ["فونیکس fx برقی"] = "SingleSpeed", ["سراتو"] = "Unknown", ["النترا"] = "Unknown", ["ویتارا"] = "Automatic" };
-            foreach (var car in cars)
+            foreach (var car in gearboxCars)
             {
                 using var metadata = JsonDocument.Parse(car.Description);
-                var identity = metadata.RootElement.GetProperty("IdentityModel").GetString()!;
+                if (!metadata.RootElement.TryGetProperty("IdentityModel", out var identityField)) continue;
+                var identity = identityField.GetString()!;
                 if (expected.TryGetValue(identity, out var type))
                     check(metadata.RootElement.GetProperty("Transmission").GetString() == type,
                         "21.5 persistent reference metadata: " + identity);
@@ -1075,10 +1076,10 @@ internal static class ArchiveComparisonChecks
             check(publicRows.Any(x => x.Transmission == "Manual" && x.TransmissionSource == "ModelSpecification") &&
                   publicRows.Any(x => x.Transmission == "Automatic" && x.TransmissionSource == "ModelSpecification"),
                 "21.5 public listing includes saved manual and automatic evidence");
-            var electricCar = cars.Single(x =>
+            var electricCar = gearboxCars.Single(x =>
             {
                 using var metadata = JsonDocument.Parse(x.Description);
-                return metadata.RootElement.GetProperty("IdentityModel").GetString() == "فونیکس fx برقی";
+                return metadata.RootElement.TryGetProperty("IdentityModel", out var field) && field.GetString() == "فونیکس fx برقی";
             });
             var detail = JsonSerializer.SerializeToElement(await service.GetCarDetail(electricCar.Id));
             check(detail.ToString().Contains("SingleSpeed", StringComparison.Ordinal), "21.5 detail endpoint includes electric gearbox");
