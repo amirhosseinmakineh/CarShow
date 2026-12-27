@@ -246,8 +246,19 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
             THEN CONCAT(Trim, N' دنده')
         ELSE Trim END) AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim,
-    Year, PriceBillion, ChannelUsername INTO #Eligible
-FROM #Validation WHERE Reason = 'Eligible';
+    Year, PriceBillion, ChannelUsername, Transmission,
+    CASE WHEN ISNULL(Transmission, 'Unknown') NOT IN ('Automatic','Manual')
+         AND (Evidence.TextValue LIKE N'%اتومات%' OR Evidence.TextValue LIKE N'% اتو %'
+              OR Evidence.TextValue LIKE N'%خودکار%' OR Evidence.TextValue LIKE N'%دنده%'
+              OR Evidence.TextValue LIKE N'%دستی%' OR Evidence.TextValue LIKE N'% cvt %'
+              OR Evidence.TextValue LIKE N'% dct %' OR Evidence.TextValue LIKE N'% at %'
+              OR Evidence.TextValue LIKE N'% mt %' OR Evidence.TextValue LIKE N'%سرعته%')
+         THEN 1 ELSE 0 END AS UnresolvedTransmissionEvidence
+    INTO #Eligible
+FROM (SELECT * FROM #Validation WHERE Reason = 'Eligible') AS Eligible
+CROSS APPLY (SELECT N' ' + LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+    CONCAT(Model, N' ', Trim, N' ', BlockEvidence), NCHAR(8204), N' '),
+    NCHAR(10), N' '), NCHAR(13), N' '), N'ي', N'ی'), N'ك', N'ک'), N'/', N' ')) + N' ' AS TextValue) Evidence;
 CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim) INCLUDE (PriceBillion);
 
 SELECT DISTINCT CAST(CASE WHEN N.ModelKey IN (N'207',N'پژو 207') THEN N'207' ELSE N.ModelKey END AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS ModelKey,
@@ -363,7 +374,7 @@ WITH IdentityResolved AS
 (
     SELECT E.Model,
         COALESCE(Match.TrimKey, E.Trim) AS Trim,
-        E.Year, E.PriceBillion, E.ChannelUsername
+        E.Year, E.PriceBillion, E.ChannelUsername, E.Transmission, E.UnresolvedTransmissionEvidence
     FROM #Eligible E
     OUTER APPLY
     (
@@ -416,6 +427,9 @@ PriceStatistics AS
         Year,
         MAX(TotalCount) AS TotalCount,
         COUNT(DISTINCT NULLIF(TRIM(ChannelUsername), N'')) AS IndependentSourceCount,
+        SUM(CASE WHEN Transmission = 'Automatic' THEN 1 ELSE 0 END) AS AutomaticCount,
+        SUM(CASE WHEN Transmission = 'Manual' THEN 1 ELSE 0 END) AS ManualCount,
+        SUM(UnresolvedTransmissionEvidence) AS UnresolvedTransmissionEvidenceCount,
         MIN(PriceBillion) AS MinPrice,
         MAX(PriceBillion) AS MaxPrice,
         AVG(PriceBillion) AS AveragePrice,
@@ -507,6 +521,7 @@ SELECT
     Resolved.CompanyName AS CompanyName,
     C.CatalogModelName,
     F.IndependentSourceCount,
+    F.AutomaticCount, F.ManualCount, F.UnresolvedTransmissionEvidenceCount,
     F.PeerGroupCount,
     CAST(F.PeerMinPrice AS DECIMAL(19,3)) AS PeerMinPriceBillion,
     CAST(F.PeerMaxPrice AS DECIMAL(19,3)) AS PeerMaxPriceBillion

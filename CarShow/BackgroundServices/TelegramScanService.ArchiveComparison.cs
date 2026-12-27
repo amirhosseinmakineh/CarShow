@@ -57,7 +57,7 @@ public sealed partial class TelegramScanService
         var status = reader.GetOrdinal(nameof(ArchiveComparisonResult.Status));
         while (await reader.ReadAsync(ct))
         {
-            results.Add(new ArchiveComparisonResult
+            var row = new ArchiveComparisonResult
             {
                 CompanyId = reader.IsDBNull(companyId) ? null : reader.GetInt64(companyId),
                 CompanyName = reader.IsDBNull(companyName) ? null : reader.GetString(companyName),
@@ -76,10 +76,16 @@ public sealed partial class TelegramScanService
                 ReferencePriceToman = reader.IsDBNull(referencePriceToman) ? null : reader.GetInt64(referencePriceToman),
                 Status = reader.GetString(status),
                 IndependentSourceCount = reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.IndependentSourceCount))),
+                AutomaticCount = reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.AutomaticCount))),
+                ManualCount = reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.ManualCount))),
+                UnresolvedTransmissionEvidenceCount = reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.UnresolvedTransmissionEvidenceCount))),
                 PeerGroupCount = reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.PeerGroupCount))),
                 PeerMinPriceBillion = reader.IsDBNull(reader.GetOrdinal(nameof(ArchiveComparisonResult.PeerMinPriceBillion))) ? null : reader.GetDecimal(reader.GetOrdinal(nameof(ArchiveComparisonResult.PeerMinPriceBillion))),
                 PeerMaxPriceBillion = reader.IsDBNull(reader.GetOrdinal(nameof(ArchiveComparisonResult.PeerMaxPriceBillion))) ? null : reader.GetDecimal(reader.GetOrdinal(nameof(ArchiveComparisonResult.PeerMaxPriceBillion)))
-            });
+            };
+            var gearbox = ReferenceTransmissionResolver.Resolve(row.Model, row.Trim, row.Year,
+                row.AutomaticCount, row.ManualCount, row.UnresolvedTransmissionEvidenceCount);
+            results.Add(row with { Transmission = gearbox.Transmission, TransmissionSource = gearbox.Source });
         }
         var validation = new List<Dictionary<string, object?>>();
         if (!await reader.NextResultAsync(ct)) throw new InvalidOperationException("Missing validation report.");
@@ -193,6 +199,8 @@ public sealed partial class TelegramScanService
                 AdvertisementCount = x.ValidCount,
                 CanonicalIdentity = CanonicalReferenceIdentity(x.Model, x.Trim, x.Year),
                 x.ReferencePriceBillion,
+                x.Transmission,
+                x.TransmissionSource,
                 EvidenceLevel = x.ValidCount == 1 ? "SingleSample" : "MultipleSamples",
                 x.IndependentSourceCount,
                 x.PeerGroupCount,
@@ -269,6 +277,8 @@ public sealed partial class TelegramScanService
             // Keep the strongest existing reference; do not invent sample counts or double-count overlapping ads.
             var winner = items.OrderByDescending(x => x.ValidCount).ThenBy(x => x.ReferencePriceBillion)
                 .ThenBy(x => x.Model, StringComparer.Ordinal).ThenBy(x => x.Trim, StringComparer.Ordinal).First();
+            var gearbox = ReferenceTransmissionResolver.Combine(items);
+            winner = winner with { Transmission = gearbox.Transmission, TransmissionSource = gearbox.Source };
             output.Add(winner);
             decisions.Add(new(group.Key.Identity, items.Count, "Consolidated", "StrongestExistingReference", items, new[] { winner }, spread));
         }
@@ -491,6 +501,8 @@ public sealed partial class TelegramScanService
             Year = row.Year.ToString(CultureInfo.InvariantCulture),
             YearCalendar = "Gregorian",
             row.PersianYear,
+            row.Transmission,
+            row.TransmissionSource,
             PriceSampleCount = row.ValidCount,
             AdvertisementCount = row.ValidCount,
             row.IndependentSourceCount,
