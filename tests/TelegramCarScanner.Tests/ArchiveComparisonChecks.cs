@@ -22,6 +22,8 @@ internal static class ArchiveComparisonChecks
         var painted = ReferenceColorResolver.ResolveEvidence("مزدا EZ60 بادمجانی مدل 1405\nقیمت 20000");
         check(painted.Color == "بادمجانی" && painted.Source == "ArchiveEvidence",
             "21.4 header paint extracted from the specific vehicle");
+        check(ReferenceColorResolver.ResolveEvidence("مزدا EZ60 بادمجونی مدل 1405").Color == "بادمجانی",
+            "21.4 colloquial archived aubergine spelling");
         check(ReferenceColorResolver.StripIdentityColor("مزدا ez60 بادمجانی") == "مزدا ez60",
             "21.4 paint is not a technical trim");
         check(ReferenceColorResolver.ResolveEvidence("مزدا ez60\nرنگ داخل: مشکی\nقیمت 20000").Source == "DefaultWhite",
