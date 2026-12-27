@@ -431,8 +431,11 @@ internal static class ArchiveComparisonChecks
         {
             command.CommandText = sql;
             await using var reader = await command.ExecuteReaderAsync(ct);
-            var resultOrdinals = typeof(ArchiveComparisonResult).GetProperties()
-                .Select(property => reader.GetOrdinal(property.Name)).ToArray();
+            // The SQL supplies raw gearbox counts; the two computed fields are resolved by C#.
+            var resultProperties = typeof(ArchiveComparisonResult).GetProperties();
+            var resultOrdinals = resultProperties.Select(property =>
+                property.Name is nameof(ArchiveComparisonResult.Transmission) or nameof(ArchiveComparisonResult.TransmissionSource)
+                    ? -1 : reader.GetOrdinal(property.Name)).ToArray();
             var displayTrim = reader.GetOrdinal("تیپ از آرشیو");
             var displayYear = reader.GetOrdinal("سال ساخت میلادی");
             var trim = reader.GetOrdinal(nameof(ArchiveComparisonResult.Trim));
@@ -440,8 +443,15 @@ internal static class ArchiveComparisonChecks
             var displayFieldsMatch = true;
             while (await reader.ReadAsync(ct))
             {
-                manualRows.Add(Key(resultOrdinals.Select(reader.GetValue)
-                    .Select(value => value is DBNull ? null : Convert.ToString(value, CultureInfo.InvariantCulture))));
+                var gearbox = ReferenceTransmissionResolver.Resolve(
+                    reader.GetString(reader.GetOrdinal(nameof(ArchiveComparisonResult.Model))),
+                    reader.GetString(trim), reader.GetInt32(year),
+                    reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.AutomaticCount))),
+                    reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.ManualCount))),
+                    reader.GetInt32(reader.GetOrdinal(nameof(ArchiveComparisonResult.UnresolvedTransmissionEvidenceCount))));
+                manualRows.Add(Key(resultOrdinals.Select((ordinal, index) => ordinal < 0
+                    ? resultProperties[index].Name == nameof(ArchiveComparisonResult.Transmission) ? gearbox.Transmission : gearbox.Source
+                    : reader.IsDBNull(ordinal) ? null : Convert.ToString(reader.GetValue(ordinal), CultureInfo.InvariantCulture))));
                 displayFieldsMatch &= reader.GetString(displayTrim) == reader.GetString(trim)
                     && reader.GetInt32(displayYear) == reader.GetInt32(year);
             }
