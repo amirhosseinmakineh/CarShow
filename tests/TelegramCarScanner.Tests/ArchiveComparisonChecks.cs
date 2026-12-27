@@ -1164,7 +1164,7 @@ internal static class ArchiveComparisonChecks
                 new BaseRepository<long, CarModel>(context), new BaseRepository<long, Company>(context),
                 new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
                     { ["ConnectionStrings:CarShow"] = sqlConnection.ConnectionString }).Build());
-            var car = await context.Cars.SingleAsync(x => x.IsReferenceApproved && x.Name.Contains("mazda"), ct);
+            var car = await context.Cars.SingleAsync(x => x.IsReferenceApproved && x.Name.Contains("مزدا"), ct);
             using var metadata = JsonDocument.Parse(car.Description);
             check(metadata.RootElement.GetProperty("ColorSource").GetString() == "MultipleColors" &&
                   metadata.RootElement.GetProperty("AvailableColors").GetArrayLength() == 2,
