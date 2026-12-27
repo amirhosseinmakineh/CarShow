@@ -12,7 +12,7 @@ namespace CarShow.BackgroundServices;
 internal static class ReferenceColorResolver
 {
     private const string ColorPattern =
-        @"سفید\s+صدفی|نوک\s+مدادی|نقره\s*ای|قهوه\s*ای|سرمه\s*ای|سفید|مشکی|سیاه|طوسی|خاکستری|بادمجانی|قرمز|زرشکی|آبی|سبز|زرد|طلایی|کرم|نارنجی|بنفش|صدفی|دلفینی";
+        @"سفید\s+صدفی|نوک\s+مدادی|نقره\s*ای|قهوه\s*ای|سرمه\s*ای|سفید|مشکی|سیاه|طوسی|خاکستری|بادمجانی|بادمجونی|قرمز|زرشکی|آبی|سبز|زرد|طلایی|کرم|نارنجی|بنفش|صدفی|دلفینی";
 
     private static readonly Regex ColorToken = new(
         @"(?<![\p{L}\p{N}])(?<color>" + ColorPattern + @")(?![\p{L}\p{N}])",
@@ -39,7 +39,6 @@ internal static class ReferenceColorResolver
 
     private static string Normalize(string value) =>
         value.Replace('ي', 'ی').Replace('ك', 'ک').Replace('‌', ' ')
-            .Replace("نقره ای", "نقره ای", StringComparison.Ordinal)
             .ToLowerInvariant();
 
     private static string NormalizeColor(string raw)
@@ -48,6 +47,7 @@ internal static class ReferenceColorResolver
         return normalized switch
         {
             "سیاه" => "مشکی",
+            "بادمجونی" => "بادمجانی",
             "نقره ای" => "نقره‌ای",
             "قهوه ای" => "قهوه‌ای",
             "سرمه ای" => "سرمه‌ای",
