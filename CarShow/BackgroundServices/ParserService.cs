@@ -165,7 +165,7 @@ namespace CarShow.BackgroundServices
         {
             // Remove slash-prefixed delivery months before CatalogNormalize
             // discards the slash and turns them into stray trim digits.
-            var normalized = Regex.Replace(NormalizeArchiveEvidence(value), @"(?<!\S)/\d{1,2}(?!\S)", " ");
+            var normalized = Regex.Replace(StripIdentityContact(NormalizeArchiveEvidence(value)), @"(?<!\S)/\d{1,2}(?!\S)", " ");
             var text = CatalogNormalize(normalized);
             text = Regex.Replace(text, @"^ایکس\s*33\s+x33(?=\s|$)", "ایکس 33");
             text = Regex.Replace(text, @"(?<!\S)اطلس\s+اس\s+s(?!\S)", "اطلس s");
@@ -572,9 +572,18 @@ namespace CarShow.BackgroundServices
                 return candidates.Count == 1 ? candidates.Single() : null;
             }
 
+            // Keep the technical identity before a phone/contact suffix. The original
+            // advertisement remains available separately as evidence.
+            private static string StripIdentityContact(string value)
+            {
+                var phone = PhoneRegex.Match(value);
+                if (phone.Success) value = value[..phone.Index];
+                return Regex.Replace(value, @"(?:^|\s)(?:تماس|شماره تماس|شماره تلفن|خانم|آقای|اقای)(?:\s|[:：]|$).*$", "").Trim();
+            }
+
             private static string ExtractName(string header)
             {
-                var name = NormalizeText(header);
+                var name = StripIdentityContact(NormalizeText(header));
 
                 name = FullYearRegex.Replace(name, " ");
                 name = ShortYearRegex.Replace(name, " ");
@@ -760,4 +769,5 @@ namespace CarShow.BackgroundServices
         
     }
 }
+
 

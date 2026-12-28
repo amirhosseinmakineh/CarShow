@@ -16,6 +16,7 @@ namespace CarShow.BackgroundServices;
 public sealed partial class TelegramScanService
 {
     private const string ApprovedStatus = "Approved";
+    internal const int MaxUsedMileageDifference = 10_000;
     private static readonly SemaphoreSlim FinalScanGate = new(1, 1);
     private static readonly Lazy<string> ArchiveComparisonSql = new(() =>
     {
@@ -143,12 +144,23 @@ public sealed partial class TelegramScanService
         var displayCatalog = catalogRows.GroupBy(x => DisplayKey(x.CarName))
             .ToDictionary(g => g.Key, g => g.Select(x => DisplayKey(x.TrimName))
                 .Where(x => x.Length > 0).Distinct().ToArray());
-        var noise = LearnDisplayNoise(results, displayCatalog);
-        var displays = approved.ToDictionary(x => x, x => CleanPublicDisplay(NormalizeReferenceDisplay(x.Model, x.Trim, ResolveDisplay(x, displayCatalog, noise))));
+        var displays = approved.ToDictionary(x => x, x => CleanPublicDisplay(NormalizeReferenceDisplay(x.Model, x.Trim, ResolveDisplay(x, displayCatalog))));
         var skipped = refreshCars && approved.Count == 0;
         var refresh = refreshCars && !skipped
             ? await SaveReferenceCarsAsync(approved, displays, ct)
             : new ReferenceRefresh(0, 0, [], await CountActiveReferenceCarsAsync(ct));
+
+        var factorySlugs = approved.Select(x => ReferenceSlug(x.Model, x.Trim,
+            x.Year.ToString(CultureInfo.InvariantCulture), x.Condition)).ToArray();
+        var factoryPrices = await _db.Cars.AsNoTracking()
+            .Where(x => x.IsReferenceApproved && !x.IsDelete && x.FactoryPrice > 0 && factorySlugs.Contains(x.Slug))
+            .Select(x => new { x.Slug, x.FactoryPrice }).ToListAsync(ct);
+        var factoryBySlug = factoryPrices.GroupBy(x => x.Slug, StringComparer.Ordinal)
+            .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single().FactoryPrice, StringComparer.Ordinal);
+        FactoryMarketComparison FactoryComparison(ArchiveComparisonResult row) =>
+            CompareFactoryMarket(row.Condition, row.ReferencePriceToman,
+                factoryBySlug.GetValueOrDefault(ReferenceSlug(row.Model, row.Trim,
+                    row.Year.ToString(CultureInfo.InvariantCulture), row.Condition)));
 
         var elapsed = watch.ElapsedMilliseconds;
         _logger.LogInformation(
@@ -181,11 +193,14 @@ public sealed partial class TelegramScanService
                 Used = approved.Count(x => x.Condition == "Used"),
                 UnknownCondition = approved.Count(x => x.Condition == "Unknown"),
                 MissingCompany = approved.Count(x => !x.CompanyId.HasValue),
-                MissingCatalogModel = approved.Count(x => string.IsNullOrWhiteSpace(x.CatalogModelName))
+                MissingCatalogModel = approved.Count(x => string.IsNullOrWhiteSpace(x.CatalogModelName)),
+                ConfidenceByLevel = approved.GroupBy(PriceConfidence).ToDictionary(g => g.Key, g => g.Count())
             },
             suspiciousPriceCandidates = FindRepeatedRejectedPrices(rejected).Concat(FindSingleSampleOutliers(rejected)).ToArray(),
             repeatedAdvertisementPrices = FindRepeatedAdvertisementPrices(validation),
-            // Mileage is evidence, not a guessed value or an unapproved price threshold.
+            maximumUsedMileageDifference = MaxUsedMileageDifference,
+            factoryMarketDiagnostics = approved.Select(x => new { x.Model, x.Trim, x.Year, x.Condition,
+                Comparison = FactoryComparison(x) }).ToArray(),
             usedMileageDiagnostics = results.Where(x => x.Condition == "Used").Select(x => new
             {
                 x.Model, x.Trim, x.Year, x.Status, x.TotalCount, x.KnownMileageCount,
@@ -225,6 +240,8 @@ public sealed partial class TelegramScanService
                 x.Color,
                 x.ColorSource,
                 x.AvailableColors,
+                PriceConfidence = PriceConfidence(x),
+                FactoryMarketComparison = FactoryComparison(x),
                 EvidenceLevel = x.ValidCount == 1 ? "SingleSample" : "MultipleSamples",
                 x.IndependentSourceCount,
                 x.PeerGroupCount,
@@ -247,6 +264,26 @@ public sealed partial class TelegramScanService
             ReferenceCount = approved.Count,
             SavedCars = refresh.Inserted
         };
+    }
+
+    // These are evidence levels, not statistical probabilities or verified transaction prices.
+    internal static string PriceConfidence(ArchiveComparisonResult row) =>
+        row.Status != ApprovedStatus ? "Rejected" :
+        row.ValidCount <= 1 ? (row.PeerGroupCount >= 2 ? "LimitedPeerChecked" : "LowSingleSample") :
+        row.Condition == "Used" && row.KnownMileageCount < row.ValidCount ? "LimitedMileageEvidence" :
+        row.IndependentSourceCount >= 2 ? "MultiChannelCorroborated" :
+        row.IndependentSourceCount == 1 ? "LimitedSameChannel" : "LimitedUnattributed";
+
+    internal sealed record FactoryMarketComparison(string Status, decimal? FactoryPriceToman,
+        long? MarketPriceToman, decimal? DifferenceToman, decimal? DifferencePercent);
+
+    internal static FactoryMarketComparison CompareFactoryMarket(string condition, long? market, decimal factory)
+    {
+        if (market is null or <= 0) return new("MissingMarketPrice", factory > 0 ? factory : null, market, null, null);
+        if (factory <= 0) return new("MissingFactoryPrice", null, market, null, null);
+        if (condition != "Zero") return new("NotComparableCondition", factory, market, null, null);
+        var difference = market.Value - factory;
+        return new("Comparable", factory, market, difference, Math.Round(difference / factory * 100m, 2));
     }
 
     public sealed record SecondaryDecision(string Identity, int InputCount, string Status, string Reason,
@@ -284,7 +321,9 @@ public sealed partial class TelegramScanService
             if (items.Count == 1) { output.Add(items[0]); continue; }
             var valid = items.All(x => x.Status == ApprovedStatus && x.ValidCount > 0
                 && x.ReferencePriceBillion is > 0 && x.MinPriceBillion is > 0 && x.MaxPriceBillion is > 0
-                && x.MinPriceBillion <= x.ReferencePriceBillion && x.ReferencePriceBillion <= x.MaxPriceBillion);
+                && x.MinPriceBillion <= x.MaxPriceBillion
+                && x.MinPriceBillion - 0.0005m <= x.ReferencePriceBillion
+                && x.ReferencePriceBillion <= x.MaxPriceBillion + 0.0005m);
             var min = items.Min(x => x.MinPriceBillion);
             var max = items.Max(x => x.MaxPriceBillion);
             decimal? spread = min is > 0 && max.HasValue ? (max.Value / min.Value - 1m) * 100m : null;
@@ -293,9 +332,13 @@ public sealed partial class TelegramScanService
             // Different known companies remain in separate groups above.
             var distinctGearboxes = items.Where(x => x.Transmission != "Unknown")
                 .Select(x => x.Transmission).Distinct().Count();
+            var minMileage = items.Min(x => x.MinMileage);
+            var maxMileage = items.Max(x => x.MaxMileage);
             var reason = !valid ? "InvalidPriceEvidence" :
                 distinctGearboxes > 1 ? "TransmissionConflict" :
-                max >= min * 1.015m ? "PriceSpreadExceeded" : null;
+                max >= min * 1.015m ? "PriceSpreadExceeded" :
+                items[0].Condition == "Used" && maxMileage - minMileage > MaxUsedMileageDifference
+                    ? "MileageSpreadExceeded" : null;
             if (reason != null)
             {
                 output.AddRange(items);
@@ -478,9 +521,22 @@ public sealed partial class TelegramScanService
                 retained.Add(new RetainedCar(old.Car.Id, old.HasPriceHistory, old.HasOrders, active));
             }
 
+            var existingHistoryIds = existing.Where(x => x.HasPriceHistory).Select(x => x.Car.Id).ToHashSet();
             foreach (var (slug, previous) in reused)
             {
                 var replacement = cars[slug];
+                // A reference has a price event only on its initial observation or a real price change.
+                // For legacy rows with a known prior observation time, preserve that old price first.
+                if (previous.MarketPrice != replacement.MarketPrice || !existingHistoryIds.Contains(previous.Id))
+                {
+                    if (!existingHistoryIds.Contains(previous.Id) && previous.MarketPrice > 0 &&
+                        previous.MarketPrice != replacement.MarketPrice && previous.LastUpdated.Year >= 1900 &&
+                        previous.LastUpdated < now)
+                        _db.CarPriceHistories.Add(new CarPriceHistory { CarId = previous.Id,
+                            MarketPrice = previous.MarketPrice, FactoryPrice = previous.FactoryPrice, Date = previous.LastUpdated });
+                    _db.CarPriceHistories.Add(new CarPriceHistory { CarId = previous.Id,
+                        MarketPrice = replacement.MarketPrice, FactoryPrice = previous.FactoryPrice, Date = now });
+                }
                 previous.Name = replacement.Name;
                 previous.Slug = replacement.Slug;
                 previous.MarketPrice = replacement.MarketPrice;
@@ -496,6 +552,11 @@ public sealed partial class TelegramScanService
             _db.Cars.RemoveRange(removable);
             await _db.SaveChangesAsync(ct);
             _db.Cars.AddRange(newCars);
+            await _db.SaveChangesAsync(ct);
+            _db.CarPriceHistories.AddRange(newCars.Select(car => new CarPriceHistory
+            {
+                CarId = car.Id, MarketPrice = car.MarketPrice, FactoryPrice = car.FactoryPrice, Date = now
+            }));
             await _db.SaveChangesAsync(ct);
 
             var activeCount = await CountActiveReferenceCarsAsync(ct);
@@ -524,7 +585,7 @@ public sealed partial class TelegramScanService
     }
 
     private Task<int> CountActiveReferenceCarsAsync(CancellationToken ct)
-        => _db.Cars.CountAsync(x => x.IsReferenceApproved && !x.IsDelete, ct);
+        => _db.Cars.CountAsync(x => x.IsReferenceApproved && !x.IsDelete && x.Slug.StartsWith("archive-"), ct);
 
     private static Car CreateReferenceCar(ArchiveComparisonResult row, DateTime now, DisplayIdentity display) => new()
     {
@@ -553,6 +614,7 @@ public sealed partial class TelegramScanService
             row.Color,
             row.ColorSource,
             row.AvailableColors,
+            PriceConfidence = PriceConfidence(row),
             PriceSampleCount = row.ValidCount,
             AdvertisementCount = row.ValidCount,
             row.IndependentSourceCount,
@@ -583,7 +645,7 @@ public sealed partial class TelegramScanService
 
     private sealed record DisplayIdentity(string Model, string Trim);
 
-    private static DisplayIdentity ResolveDisplay(ArchiveComparisonResult row, Dictionary<string, string[]> catalog, HashSet<string> noise)
+    private static DisplayIdentity ResolveDisplay(ArchiveComparisonResult row, Dictionary<string, string[]> catalog)
     {
         var full = DisplayKey(CleanApprovedCarName(row.Model, row.Trim));
         var model = catalog.Keys.Where(x => x.Length > 0 && (full == x || full.StartsWith(x + " ", StringComparison.Ordinal)))
@@ -591,11 +653,6 @@ public sealed partial class TelegramScanService
         if (model is null)
             return new(CleanApprovedCarName(row.Model, ""), string.IsNullOrWhiteSpace(row.Trim) ? "" : System.Text.RegularExpressions.Regex.Replace(row.Trim, @"(?<!\S)(?:برج|فردا[یي][یي])(?!\S)", " ").Trim());
         var remainder = full[model.Length..].Trim();
-        var tokens = remainder.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var filtered = string.Join(" ", tokens.Where(x => !noise.Contains(x)));
-        // Never erase the entire trim or change a known exact catalog identity.
-        if (filtered.Length > 0 && !catalog[model].Contains(remainder, StringComparer.Ordinal))
-            remainder = filtered;
         var trim = ResolveDisplayTrim(remainder, catalog[model]);
         // Preserve the original display when no catalog trim supports splitting the model.
         if (DisplayKey(row.Model) != model && !catalog[model].Contains(trim, StringComparer.Ordinal) && remainder.Length > 0)
@@ -603,41 +660,7 @@ public sealed partial class TelegramScanService
         return new(model, trim);
     }
 
-    private static HashSet<string> LearnDisplayNoise(IEnumerable<ArchiveComparisonResult> rows,
-        Dictionary<string, string[]> catalog)
-    {
-        var protectedTokens = catalog.SelectMany(x => x.Value.Append(x.Key))
-            .SelectMany(x => x.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-            .ToHashSet(StringComparer.Ordinal);
-        var evidence = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        foreach (var row in rows)
-        {
-            var full = DisplayKey((row.Model + " " + row.Trim).Trim());
-            var model = catalog.Keys.Where(x => x.Length > 0 && full.StartsWith(x + " ", StringComparison.Ordinal))
-                .OrderByDescending(x => x.Length).FirstOrDefault();
-            if (model is null) continue;
-            var remainder = full[model.Length..].Trim();
-            var tokens = remainder.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            // Require a recognizable technical token before collecting suffix evidence.
-            var technical = catalog[model].SelectMany(x => x.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                .ToHashSet(StringComparer.Ordinal);
-            var lastTechnical = Array.FindLastIndex(tokens, technical.Contains);
-            if (lastTechnical < 0) continue;
-            foreach (var token in tokens.Skip(lastTechnical + 1))
-            {
-                if (protectedTokens.Contains(token) || token.Any(char.IsDigit) ||
-                    System.Text.RegularExpressions.Regex.IsMatch(token,
-                        @"^(?:اتومات(?:یک)?|اتو|دنده|دستی|cvt|dct|mt|at|توربو|پانا(?:وراما)?|سقف|فلز)$"))
-                    continue;
-                if (!evidence.TryGetValue(token, out var models))
-                    evidence[token] = models = new(StringComparer.Ordinal);
-                models.Add(model);
-            }
-        }
-        return evidence.Where(x => x.Value.Count >= 3).Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
-    }
-
-    private static string ResolveDisplayTrim(string trim, string[] candidates)
+    internal static string ResolveDisplayTrim(string trim, string[] candidates)
     {
         var key = DisplayKey(trim);
         if (candidates.Contains(key, StringComparer.Ordinal))
@@ -652,13 +675,11 @@ public sealed partial class TelegramScanService
         if (candidates.Any(x => x.StartsWith(best + " ", StringComparison.Ordinal)
             && !key.StartsWith(x + " ", StringComparison.Ordinal) && key != x))
             return trim;
-        // Catalog matching must not hide a distinct gearbox or technical
-        // feature just because a shorter trim happens to be in the catalog.
+        // An unknown suffix may be a genuine feature, not a seller's wording.
+        // Match the exact conservative SQL delivery-noise policy.
         var tail = key[(best.Length + 1)..];
-        if (System.Text.RegularExpressions.Regex.IsMatch(tail,
-            @"(?<!\S)(?:اتومات(?:یک)?|اتو|دنده(?:\s*ای)?|دستی|cvt|dct|mt|at|tu[35]p?|ef7p?|xu7p?|v[1-4]|پانا(?:وراما)?|سقف|توربو)(?!\S)"))
-            return trim;
-        return best;
+        var delivery = new string[] { "فردا", "فردایی", "کفی", "قابل", "تحویل", "فوری", "روز" };
+        return tail.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(delivery.Contains) ? best : trim;
     }
 
 
@@ -756,4 +777,5 @@ public sealed partial class TelegramScanService
         return (null, false);
     }
 }
+
 
