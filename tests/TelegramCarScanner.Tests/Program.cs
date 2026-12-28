@@ -151,5 +151,6 @@ Check(Parse("پژو 207 اتوماتیک مدل 1404\nقیمت 4 میلیارد\
 
 Console.WriteLine($"PASS: {count} scanner regression checks");
 await CatalogUploadChecks.RunAsync(Check);
+await PublicMarketChecks.RunAsync(Check);
 
 await ArchiveComparisonChecks.RunAsync(Check);

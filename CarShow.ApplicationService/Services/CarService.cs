@@ -162,15 +162,14 @@ namespace CarShow.ApplicationService.Services
         {
             // Cars is the source of truth for public visibility. Historical years
             // in Description are audit-only and must never reactivate stale prices.
-            // Resolve the exact existing brand rules once, then restrict the SQL query.
+            // Public company overrides must be applied BEFORE market/company filtering and
+            // pagination. Do not write to Cars, Companies, or the archive/scan identity.
             var companyCandidates = await companyRepository.GetAll().AsNoTracking()
-                .Where(c => !c.IsDelete && (!companyId.HasValue || c.Id == companyId))
+                .Where(c => !c.IsDelete)
                 .Select(c => new { c.Id, c.Name }).ToListAsync();
-            var companies = companyCandidates
-                .Where(c => !string.IsNullOrWhiteSpace(c.Name)
-                    && (!domestic.HasValue || IsDomesticBrand(c.Name) == domestic.Value)
-                    && (string.IsNullOrWhiteSpace(company) || string.Equals(c.Name.Trim(), company.Trim(), StringComparison.OrdinalIgnoreCase)))
+            var companies = companyCandidates.Where(c => !string.IsNullOrWhiteSpace(c.Name))
                 .ToDictionary(c => c.Id, c => c.Name);
+            var saipaCompanyId = FindSaipaCompanyId(companies);
             if (companies.Count == 0) return (new List<CarDto>(), 0, 0);
             var eligibleCompanyIds = companies.Keys.ToArray();
             var eligibleCars = carRepository.GetAll().AsNoTracking()
@@ -212,6 +211,19 @@ namespace CarShow.ApplicationService.Services
                     using var doc = JsonDocument.Parse(car.Description);
                     var root = doc.RootElement;
                     if (root.ValueKind != JsonValueKind.Object) continue;
+                    var modelName = root.TryGetProperty("ModelName", out var modelNode) && modelNode.ValueKind == JsonValueKind.String
+                        ? modelNode.GetString() ?? string.Empty
+                        : car.CarModelId.HasValue ? models.GetValueOrDefault(car.CarModelId.Value, string.Empty) : string.Empty;
+                    var catalogModelName = car.CarModelId.HasValue ? models.GetValueOrDefault(car.CarModelId.Value, string.Empty) : string.Empty;
+                    var effectiveCompanyId = saipaCompanyId.HasValue && IsSainaModel(car.Name, modelName, catalogModelName)
+                        ? saipaCompanyId.Value : car.CompanyId.Value;
+                    var effectiveCompanyName = companies[effectiveCompanyId];
+                    var effectiveDomestic = IsDomesticBrand(effectiveCompanyName);
+                    if ((companyId.HasValue && effectiveCompanyId != companyId.Value)
+                        || (domestic.HasValue && effectiveDomestic != domestic.Value)
+                        || (!string.IsNullOrWhiteSpace(company) && !string.Equals(effectiveCompanyName.Trim(), company.Trim(), StringComparison.OrdinalIgnoreCase)))
+                        continue;
+
                     var references = new List<(string Year, decimal Price)>();
                     if (root.TryGetProperty("ReferencePriceToman", out _) &&
                         root.TryGetProperty("Year", out var sqlYear))
@@ -261,12 +273,11 @@ namespace CarShow.ApplicationService.Services
                         {
                             Id = car.Id,
                             CarModelId = car.CarModelId,
-                            CompanyId = car.CompanyId,
+                            CompanyId = effectiveCompanyId,
                             Name = car.Name,
-                            carModeName = root.TryGetProperty("ModelName", out var modelName) && modelName.ValueKind == JsonValueKind.String ? modelName.GetString() ?? string.Empty : car.CarModelId.HasValue ? models.GetValueOrDefault(car.CarModelId.Value, string.Empty) : string.Empty,
+                            carModeName = modelName,
                             tipName = root.TryGetProperty("TipName", out var tipName) && tipName.ValueKind == JsonValueKind.String ? tipName.GetString() ?? string.Empty : car.TipId.HasValue ? tips.GetValueOrDefault(car.TipId.Value, string.Empty) : string.Empty,
-                            CompanyName = car.CompanyId.HasValue
-                                ? companies.GetValueOrDefault(car.CompanyId.Value, string.Empty) : string.Empty,
+                            CompanyName = effectiveCompanyName,
                             StartDate = reference.Year,
                             Price = (float)reference.Price,
                             MarketPrice = reference.Price,
@@ -365,13 +376,26 @@ namespace CarShow.ApplicationService.Services
             };
         }
 
-        private static bool IsDomesticBrand(string name)
-        {
-            var normalized = new string(name.Normalize(System.Text.NormalizationForm.FormKC)
+        private static string NormalizePublicBrand(string name) =>
+            new string(name.Normalize(System.Text.NormalizationForm.FormKC)
                 .Replace('ي', 'ی').Replace('ى', 'ی').Replace('ك', 'ک')
                 .Where(c => !char.IsWhiteSpace(c) && c != '\u200c' && c != '\u200d' && c != '-').ToArray()).ToLowerInvariant();
-            return normalized is "ایرانخودرو" or "سایپا" or "ikco" or "irankhodro" or "saipa";
-        }
+
+        private static bool IsDomesticBrand(string name) =>
+            NormalizePublicBrand(name) is "ایرانخودرو" or "سایپا" or "پارسخودرو" or "ikco" or "irankhodro" or "saipa" or "parskhodro";
+
+        private static long? FindSaipaCompanyId(IReadOnlyDictionary<long, string> companies) =>
+            companies.Where(c => NormalizePublicBrand(c.Value) is "سایپا" or "saipa")
+                .OrderBy(c => NormalizePublicBrand(c.Value) == "سایپا" ? 0 : 1)
+                .ThenBy(c => c.Key).Select(c => (long?)c.Key).FirstOrDefault();
+
+        // Match a model name, not a random mention elsewhere in an advertisement.
+        private static bool IsSainaModel(params string?[] names) =>
+            names.Any(value => System.Text.RegularExpressions.Regex.IsMatch(
+                System.Text.RegularExpressions.Regex.Replace((value ?? "").Normalize(System.Text.NormalizationForm.FormKC)
+                    .Replace('ي', 'ی').Replace('ى', 'ی').Replace('ك', 'ک'), @"[\s\u200c\u200d-]+", " ").Trim(),
+                @"^(?:(?:سایپا|saipa|پارس\s*خودرو|pars\s*khodro)\s*)?(?:ساینا|saina)(?:\s|$)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant));
 
         public async Task<object> GetReferenceFamilies(bool domestic)
         {
@@ -411,8 +435,11 @@ namespace CarShow.ApplicationService.Services
             var (visibleRows, _, _) = await LoadReferenceCars(null, null, null, null, null, domestic: domestic);
             var visibleIds = visibleRows.Select(x => x.Id).Distinct().ToArray();
             var cars = carRepository.GetAll().Where(c => !c.IsDelete && c.IsReferenceApproved && visibleIds.Contains(c.Id));
-            var companies = await companyRepository.GetAll().Where(c => !c.IsDelete && cars.Any(x => x.CompanyId == c.Id))
-                .OrderBy(c => c.Name).Select(c => new { c.Id, c.Name }).ToListAsync();
+            // Filter options must use the same effective company IDs as family/list responses.
+            var companies = visibleRows.Where(row => row.CompanyId.HasValue)
+                .GroupBy(row => row.CompanyId!.Value)
+                .Select(group => new { Id = group.Key, Name = group.First().CompanyName })
+                .OrderBy(c => c.Name).ThenBy(c => c.Id).ToList();
             var models = await carModelRepository.GetAll().Where(c => !c.IsDelete && cars.Any(x => x.CarModelId == c.Id))
                 .OrderBy(c => c.Name).Select(c => new { c.Id, c.Name }).ToListAsync();
             return new { Companies = companies, Models = models };
@@ -621,6 +648,18 @@ namespace CarShow.ApplicationService.Services
                 ColorSource = ReferenceOptionalField(car.Description, "ColorSource"),
                 AvailableColors = ReferenceColorArray(car.Description)
             };
+
+            if (IsSainaModel(result.Name, result.carModeName, ReadReferenceField(car.Description, "ModelName")))
+            {
+                var companies = await companyRepository.GetAll().AsNoTracking()
+                    .Where(c => !c.IsDelete && !string.IsNullOrWhiteSpace(c.Name))
+                    .ToDictionaryAsync(c => c.Id, c => c.Name);
+                if (FindSaipaCompanyId(companies) is long saipaId)
+                {
+                    result.CompanyId = saipaId;
+                    result.CompanyName = companies[saipaId];
+                }
+            }
 
             if (string.IsNullOrWhiteSpace(result.ImageName))
             {
