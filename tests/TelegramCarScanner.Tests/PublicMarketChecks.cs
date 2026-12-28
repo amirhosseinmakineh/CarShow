@@ -96,5 +96,84 @@ internal static class PublicMarketChecks
             && (await db.Cars.AsNoTracking().SingleAsync(c => c.Id == 102)).CompanyId == 4
             && (await db.Cars.AsNoTracking().SingleAsync(c => c.Id == 103)).CompanyId == 3,
             "Public classification does not modify scan rows, stored companies, or row counts");
+        // Add hidden Nissan rows before the visible IDs to prove exclusion happens before paging.
+        // Nissan may be stored under its own company, Zamyad, or an importer.
+        db.Companies.AddRange(
+            new Company { Id = 6, Name = "نیسان" },
+            new Company { Id = 7, Name = "زامیاد" },
+            new Company { Id = 8, Name = "جهان نوین آریا" },
+            new Company { Id = 9, Name = "NISSAN" });
+        db.CarModels.AddRange(
+            new CarModel { Id = 16, Name = "نیسان دوگانه" },
+            new CarModel { Id = 17, Name = "التیما" },
+            new CarModel { Id = 18, Name = "وانت" },
+            new CarModel { Id = 19, Name = "پادرا" },
+            new CarModel { Id = 20, Name = "مورانو" },
+            new CarModel { Id = 21, Name = "جک t9" },
+            new CarModel { Id = 22, Name = "آریا" });
+        db.Cars.AddRange(
+            Row(91, 6, 16, "نیسان دوگانه", "نیسان دوگانه ex", 2870000000m),
+            Row(92, 7, 16, "نیسان تکسوز", "زامیاد نیسان تکسوز", 2770000000m),
+            Row(93, 8, 17, "التیما", "التیما فول", 8000000000m),
+            Row(94, 9, 18, "مدل آزمایشی", "مدل آزمایشی", 8000000000m),
+            Row(95, 8, 18, "ایکس تریل", "Nissan X-Trail", 7900000000m),
+            Row(96, 7, 18, "وانت", "نيسان‌دوگانه", 2800000000m),
+            Row(97, 8, 18, "نیسان التیما", "مدل آزمایشی", 7800000000m),
+            Row(98, 8, 20, "مدل آزمایشی", "مدل آزمایشی", 7500000000m),
+            Row(99, 7, 18, "وانت", "نیساندوگانه", 2700000000m),
+            Row(110, 7, 19, "پادرا", "زامیاد پادرا پلاس", 2000000000m),
+            Row(111, 4, 21, "جک t9", "جک t9 معاوضه با نیسان", 8800000000m),
+            Row(112, 2, 22, "آریا", "آریا", 2500000000m));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var hiddenIds = Enumerable.Range(91, 9).Select(id => (long)id).ToArray();
+        all = Json(await service.GetPagedReferenceCars(null, null, null, 100, 0));
+        domestic = Json(await service.GetMarketReferenceCars(true, null, null, null, 100, 0, null, null));
+        foreign = Json(await service.GetMarketReferenceCars(false, null, null, null, 100, 0, null, null));
+        check(Count(all) == 10 && Count(domestic) == 7 && Count(foreign) == 3
+            && Ids(all).Intersect(hiddenIds).Count() == 0
+            && Ids(domestic).Concat(Ids(foreign)).Order().SequenceEqual(Ids(all).Order()),
+            "Nissan is excluded from all public reference endpoints with consistent counts");
+        check(Ids(all).Contains(110) && Ids(all).Contains(111) && Ids(all).Contains(112),
+            "Do not hide Zamyad Padra, a non-Nissan trade-in mention, or Saipa Aria");
+        first = Json(await service.GetPagedReferenceCars(null, null, null, 3, 0));
+        second = Json(await service.GetPagedReferenceCars(null, null, null, 3, 1));
+        check(Count(first) == 10 && Count(second) == 10 && Ids(first).Concat(Ids(second)).SequenceEqual(Ids(all).Take(6)),
+            "Public pagination is applied after Nissan exclusion");
+        check((await service.GetAllCars(null,null,null,100,0)).Select(x => x.Id).SequenceEqual(Ids(all)),
+            "Legacy unpaged vehicle endpoint has the same Nissan exclusion");
+        var byNissanCompany = Json(await service.GetPagedReferenceCars(null, null, null, 100, 0, 6));
+        var byNissanModel = Json(await service.GetPagedReferenceCars(null, null, null, 100, 0, null, 16));
+        var byNissanName = Json(await service.GetPagedReferenceCars(null, null, "نیسان", 100, 0));
+        var oldFamily = Json(await service.GetFamilyReferences(false, new long[]{16}, 7, 10, 0, null, null));
+        check(Count(byNissanCompany) == 0 && Count(byNissanModel) == 0 && Count(byNissanName) == 0 && Count(oldFamily) == 0,
+            "Direct Nissan company/model filters and existing Nissan family URLs cannot reveal references");
+        domesticFamilies = Json(await service.GetReferenceFamilies(true));
+        foreignFamilies = Json(await service.GetReferenceFamilies(false));
+        check(domesticFamilies.EnumerateArray().Concat(foreignFamilies.EnumerateArray())
+            .SelectMany(family => family.GetProperty("Cars").EnumerateArray())
+            .All(row => !hiddenIds.Contains(row.GetProperty("Id").GetInt64())),
+            "Homepage and mega-menu family previews exclude all Nissan entries");
+        var allFilters = Json(await service.GetReferenceFilters());
+        check(allFilters.GetProperty("Companies").EnumerateArray().All(c => c.GetProperty("Id").GetInt64() is not (6 or 8 or 9))
+            && allFilters.GetProperty("Models").EnumerateArray().All(m => m.GetProperty("Id").GetInt64() is not (16 or 17 or 18 or 20))
+            && allFilters.GetProperty("Companies").EnumerateArray().Any(c => c.GetProperty("Id").GetInt64() == 7),
+            "Public filters remove Nissan-only brands and models but retain Zamyad's unrelated models");
+        var controller = new CarShow.Controllers.CarController(service);
+        foreach (var hidden in hiddenIds)
+        {
+            var hiddenDetail = await service.GetCarDetail(hidden);
+            check(hiddenDetail.IsFailure && hiddenDetail.Data == null, "Direct detail hides Nissan ID " + hidden);
+            check(await controller.GetCarDetail(hidden) is Microsoft.AspNetCore.Mvc.NotFoundObjectResult,
+                "Direct detail HTTP endpoint returns 404 for Nissan ID " + hidden);
+        }
+        check(await controller.GetCarDetail(110) is Microsoft.AspNetCore.Mvc.OkObjectResult, "Visible non-Nissan detail endpoint still returns 200");
+        check((await service.GetCarDetail(110)).IsSuccess && (await service.GetCarDetail(111)).IsSuccess && (await service.GetCarDetail(112)).IsSuccess,
+            "Visible non-Nissan details remain accessible");
+        check(await db.Cars.AsNoTracking().CountAsync() == 21
+            && await db.Cars.AsNoTracking().CountAsync(c => hiddenIds.Contains(c.Id) && c.IsReferenceApproved && !c.IsDelete) == 9
+            && (await db.Cars.AsNoTracking().SingleAsync(c => c.Id == 91)).MarketPrice == 2870000000m,
+            "Nissan exclusion never deletes, unapproves, or reprices stored archive references");
+
     }
 }

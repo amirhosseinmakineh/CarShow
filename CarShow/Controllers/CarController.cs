@@ -116,7 +116,7 @@ namespace CarShow.Controllers
         public async Task<IActionResult> GetCarDetail(long carId) // اضافه کردن FromQuery
         {
             var result = await servicce.GetCarDetail(carId);
-            return Ok(result);
+            return result.IsSuccess ? Ok(result) : NotFound(result);
         }
 
 
