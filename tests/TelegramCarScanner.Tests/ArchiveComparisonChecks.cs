@@ -452,7 +452,7 @@ internal static class ArchiveComparisonChecks
             await using var sqlConnection = new SqlConnection(configuration.ConnectionString);
             await sqlConnection.OpenAsync(ct);
             await VerifyScanJobRecoveryAsync(configuration.ConnectionString, sqlConnection, check, ct);
-            await VerifyAsync(sqlConnection, options, sql, check, ct);
+            await VerifyAsync(sqlConnection, options, configuration.ConnectionString, sql, check, ct);
         }
         finally
         {
@@ -517,7 +517,7 @@ internal static class ArchiveComparisonChecks
     }
 
     private static async Task VerifyAsync(SqlConnection sqlConnection, DbContextOptions<CarShowContext> options,
-        string sql, Action<bool, string> check, CancellationToken ct)
+        string configuredConnectionString, string sql, Action<bool, string> check, CancellationToken ct)
     {
         await ExecuteAsync(sqlConnection, """
             CREATE TABLE dbo.TelegramRawArchiveSnapshots (
@@ -532,7 +532,7 @@ internal static class ArchiveComparisonChecks
         // Exercise the same RunOnceAsync orchestration used by the manual scan queue,
         // not just TelegramScanService or the query in isolation.
         var workerConfiguration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-            { ["ConnectionStrings:CarShow"] = sqlConnection.ConnectionString }).Build();
+            { ["ConnectionStrings:CarShow"] = configuredConnectionString }).Build();
         var workerStatus = new TelegramScanStatus(workerConfiguration);
         var workerServices = new ServiceCollection()
             .AddScoped(_ => new CarShowContext(options))
