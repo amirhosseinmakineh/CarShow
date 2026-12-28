@@ -372,6 +372,9 @@ internal static class ArchiveComparisonChecks
             "SQL excludes prices without their own vehicle evidence before grouping");
         check(sql.Contains("WHEN Transmission = 'Automatic'") && sql.Contains("WHEN Transmission = 'Manual'"),
             "Phase 21 SQL: technical gearbox evidence is retained during grouping");
+        check(!System.Text.RegularExpressions.Regex.IsMatch(sql, @"\b(?:GREATEST|LEAST)\s*\(", System.Text.RegularExpressions.RegexOptions.IgnoreCase) &&
+              sql.Contains("OPENJSON(N'[\"' + REPLACE(STRING_ESCAPE"),
+            "Scan recovery: stable ordered token splitting and mileage peers do not require SQL Server 2022");
 
         var server = Environment.GetEnvironmentVariable("CARSHOW_TEST_SQL_SERVER");
         if (string.IsNullOrWhiteSpace(server))
@@ -778,6 +781,7 @@ internal static class ArchiveComparisonChecks
         await AddAd("Evidence affordable", "trim", "2026", "900", blockEvidence: "قیمت 900 میلیون", priceEvidence: false);
         await AddAd("Evidence contact 09120000000", "trim", "2026", "4200");
         await AddAd("Repeat Repeat", "option option", "2026", "4200");
+        await AddAd("Ordered escape", "zeta zeta a\"b a\"b path\\name path\\name zeta", "2026", "4200");
         await using (var evidenceCommand = sqlConnection.CreateCommand())
         {
             evidenceCommand.CommandText = sql;
@@ -796,6 +800,7 @@ internal static class ArchiveComparisonChecks
             var rejectedPhone = false;
             var invalidEvidenceModels = new HashSet<string>();
             var normalizedRepeat = false;
+            var escapedOrderPreserved = false;
             var eligibleEvidence = new HashSet<string>();
             var identityContactRejected = false;
             while (await evidenceReader.ReadAsync(ct))
@@ -808,6 +813,8 @@ internal static class ArchiveComparisonChecks
                     identityContactRejected = evidenceReader.GetString(evidenceReader.GetOrdinal("Reason")) == "UnknownIdentity";
                 if (model == "repeat" && evidenceReader.GetString(evidenceReader.GetOrdinal("Trim")) == "option")
                     normalizedRepeat = true;
+                if (model == "ordered escape" && evidenceReader.GetString(evidenceReader.GetOrdinal("Trim")) == "zeta a\"b path\\name zeta")
+                    escapedOrderPreserved = true;
                 var raw = evidenceReader.GetOrdinal("RawPrice");
                 if (!evidenceReader.IsDBNull(raw) && evidenceReader.GetString(raw).StartsWith("99.121142854", StringComparison.Ordinal))
                     rejectedPhone = evidenceReader.GetString(evidenceReader.GetOrdinal("Reason")) == "InvalidPrice" &&
@@ -817,6 +824,7 @@ internal static class ArchiveComparisonChecks
             check(invalidEvidenceModels.Contains("evidence year") && invalidEvidenceModels.Contains("evidence mileage") &&
                   invalidEvidenceModels.Contains("evidence substring"), "22.2: year, mileage and substring are not price evidence");
             check(normalizedRepeat, "21.2: adjacent duplicate trim tokens are normalized");
+            check(escapedOrderPreserved, "Scan recovery: quotes and backslashes survive ordered token normalization; nonadjacent repetitions stay distinct");
             check(new[] { "evidence inline", "evidence grouped", "evidence toman", "evidence affordable" }.All(eligibleEvidence.Contains) &&
                 invalidEvidenceModels.Contains("evidence decimal conflict") && identityContactRejected,
                 "21.3/22.4 SQL accepts documented price formats, rejects decimal mismatch and contact identities");
@@ -1409,6 +1417,9 @@ internal static class ArchiveComparisonChecks
         await AddAd("Mileage boundary", "trim", "2025", "3000", condition: "Used", mileage: 10_000);
         await AddAd("Mileage boundary", "trim", "2025", "3010", condition: "Used", mileage: 20_000);
         await AddAd("Mileage missing", "trim", "2025", "3000", condition: "Used");
+        await AddAd("Peer mileage", "target", "2025", "3000", condition: "Used", mileage: 10_000);
+        await AddAd("Peer mileage", "exact", "2025", "3000", condition: "Used", mileage: 20_000);
+        await AddAd("Peer mileage", "outside", "2025", "3000", condition: "Used", mileage: 20_001);
         var evidenceScan = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
         var evidenceGroups = evidenceScan.GetProperty("Groups").EnumerateArray().ToArray();
         check(evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "بنز e200").GetProperty("Year").GetInt32() == 1999 &&
@@ -1427,6 +1438,9 @@ internal static class ArchiveComparisonChecks
               evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "mileage boundary").GetProperty("Status").GetString() == "Approved" &&
               evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "mileage missing").GetProperty("Status").GetString() == "Approved",
             "22.18 mileage spread over 10k rejected; exact boundary and missing single evidence preserved");
+        check(evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "peer mileage" &&
+              x.GetProperty("Trim").GetString() == "target").GetProperty("PeerGroupCount").GetInt32() == 1,
+            "Scan recovery: mileage peer range includes exactly 10,000 and excludes 10,001 without GREATEST/LEAST");
 
         // A legacy mixed-year record cannot remain as a second public reference after a fresh scan.
         long legacyMultiId, manualApprovedId;
@@ -1465,6 +1479,18 @@ internal static class ArchiveComparisonChecks
         check(factory.GetProperty("Status").GetString() == "Comparable" &&
               factory.GetProperty("DifferenceToman").GetDecimal() == 1_100_000_000m,
             "22.7 scanner uses persisted exact-reference factory price without overwriting it");
+        var beforeFactoryDiagnosis = await ReadCarsAsync(options, ct);
+        await using (var context = new CarShowContext(options))
+        {
+            var diagnostics = await new TelegramScanService(NullLogger<TelegramScanService>.Instance, context).DiagnoseRejectionsAsync(ct);
+            var diagnosedFactory = JsonSerializer.SerializeToElement(diagnostics.Value).GetProperty("factoryMarketDiagnostics")
+                .EnumerateArray().Single().GetProperty("Comparison");
+            check(diagnosedFactory.GetProperty("Status").GetString() == "Comparable" &&
+                  diagnosedFactory.GetProperty("DifferenceToman").GetDecimal() == 1_100_000_000m,
+                "Scan recovery: read-only diagnostics preserve exact factory comparison");
+        }
+        check((await ReadCarsAsync(options, ct)).SequenceEqual(beforeFactoryDiagnosis),
+            "Scan recovery: factory diagnostics do not modify vehicle rows");
         await ScanAsync(options, ct);
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         await AddAd("History exact", "trim", "2026", "4200");
