@@ -158,7 +158,7 @@ Converted AS
                     ) / 1000.0
                 WHEN RawPrice COLLATE Latin1_General_100_BIN2
                     NOT LIKE '%[^0-9]%'
-                    AND LEN(RawPrice) BETWEEN 4 AND 5
+                    AND LEN(RawPrice) BETWEEN 3 AND 5
                     THEN TRY_CONVERT(DECIMAL(19,9), RawPrice) / 1000.0
                 WHEN RawPrice COLLATE Latin1_General_100_BIN2
                     NOT LIKE '%[^0-9]%'
@@ -189,7 +189,7 @@ CROSS APPLY
             -- Strip only reviewed presentation markers and known price/delivery prefixes.
             -- We still require equality of the complete price token, not a substring.
             CROSS APPLY (SELECT TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-                L.value, N'🔥', N''), N'💵', N''), N'💰', N''), N'✅', N''), N'🚨', N''), N'📞', N''), N'☎', N''), NCHAR(65039), N''), NCHAR(9), N' ')) AS LineText) S
+                L.value COLLATE Latin1_General_100_BIN2, N'🔥', N''), N'💵', N''), N'💰', N''), N'✅', N''), N'🚨', N''), N'📞', N''), N'☎', N''), NCHAR(65039), N''), NCHAR(9), N' ')) AS LineText) S
             CROSS APPLY (SELECT CASE WHEN CHARINDEX(N'قیمت', S.LineText)>0 AND S.LineText NOT LIKE N'%خوش قیمت%'
                 THEN CHARINDEX(N'قیمت', S.LineText) + 4
                 WHEN S.LineText LIKE N'مبلغ %' OR S.LineText LIKE N'مبلغ:%' THEN 5
@@ -210,11 +210,12 @@ CROSS APPLY
                 B.AmountText,N'/',N''),N'.',N''),N',',N''),N'٬',N''),N'٫',N''),N' ',N''),NCHAR(8204),N'') AS Compact,
                 REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
                 U.NumericText,N'/',N''),N'.',N''),N',',N''),N'٬',N''),N'٫',N''),N' ',N''),NCHAR(8204),N'') AS NumericCompact) P
-            WHERE TRIM(L.value) NOT LIKE N'📞%' AND TRIM(L.value) NOT LIKE N'☎%'
+            WHERE TRIM(L.value) COLLATE Latin1_General_100_BIN2 NOT LIKE N'📞%' AND TRIM(L.value) COLLATE Latin1_General_100_BIN2 NOT LIKE N'☎%'
                 AND P.NumericCompact <> N'' AND P.NumericCompact COLLATE Latin1_General_100_BIN2 NOT LIKE N'%[^0-9]%'
                 AND (
                     (U.EvidenceUnit IN (N'None',N'Million',N'Toman') AND C.PriceBillion * 1000 = FLOOR(C.PriceBillion * 1000)
                       AND P.NumericCompact = CONVERT(NVARCHAR(30),TRY_CONVERT(BIGINT,C.PriceBillion * 1000))
+                      AND (LEN(P.NumericCompact) >= 4 OR Q.LabelEnd > 0 OR U.EvidenceUnit <> N'None')
                       AND (U.NumericText = P.NumericCompact OR
                            (U.EvidenceUnit = N'None' AND TRY_CONVERT(DECIMAL(19,9),REPLACE(REPLACE(REPLACE(REPLACE(U.NumericText,N'/',N'.'),N',',N'.'),N'٬',N'.'),N'٫',N'.')) = C.PriceBillion)))
                     OR (U.EvidenceUnit = N'None' AND LEN(P.NumericCompact) BETWEEN 6 AND 8

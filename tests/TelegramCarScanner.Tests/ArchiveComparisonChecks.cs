@@ -583,7 +583,10 @@ internal static class ArchiveComparisonChecks
                 .DiagnoseRejectionsAsync(ct);
             var validation = JsonSerializer.SerializeToElement(diagnosis.Value).GetProperty("validationReport");
             var reasons = validation.GetProperty("ByReason");
-            check(validation.GetProperty("Items").EnumerateArray().Count(x => x.GetProperty("IsUsed").GetBoolean() && x.GetProperty("Reason").GetString() == "Eligible") == 5, "Market reference includes used and positive mileage across years");
+            var usedValidation = validation.GetProperty("Items").EnumerateArray().Where(x => x.GetProperty("IsUsed").GetBoolean()).ToArray();
+            check(usedValidation.Count(x => x.GetProperty("Reason").GetString() == "Eligible") == 5,
+                "Market reference includes used and positive mileage across years: " +
+                string.Join("; ", usedValidation.Select(x => x.GetProperty("Model") + "/" + x.GetProperty("Reason") + "/" + x.GetProperty("RawPrice"))));
             check(validation.GetProperty("UnconfirmedEligible").GetInt32() == 1 && validation.GetProperty("Items").EnumerateArray().All(x => !x.GetProperty("IsUsed").GetBoolean() || !x.GetProperty("ConditionUnconfirmed").GetBoolean()), "Validation retains unconfirmed condition without claiming zero and distinguishes confirmed used evidence");
             var flags = validation.GetProperty("IndependentCounts");
             check(flags.GetProperty("InvalidPrice").GetInt32() >= 1 && flags.GetProperty("InvalidYear").GetInt32() >= 2, "Independent price and year checks include used rows");
@@ -772,6 +775,7 @@ internal static class ArchiveComparisonChecks
         await AddAd("Evidence grouped", "trim", "2026", "3250", blockEvidence: "خودرو نمونه مدل 2026\n3.250.000🔥", priceEvidence: false);
         await AddAd("Evidence toman", "trim", "2026", "4200", blockEvidence: "خودرو نمونه مدل 2026\nقیمت ۴٬۲۰۰٬۰۰۰٬۰۰۰ تومان", priceEvidence: false);
         await AddAd("Evidence decimal conflict", "trim", "2026", "3.9 میلیارد", blockEvidence: "قیمت 39 میلیارد", priceEvidence: false);
+        await AddAd("Evidence affordable", "trim", "2026", "900", blockEvidence: "قیمت 900 میلیون", priceEvidence: false);
         await AddAd("Evidence contact 09120000000", "trim", "2026", "4200");
         await AddAd("Repeat Repeat", "option option", "2026", "4200");
         await using (var evidenceCommand = sqlConnection.CreateCommand())
@@ -813,7 +817,7 @@ internal static class ArchiveComparisonChecks
             check(invalidEvidenceModels.Contains("evidence year") && invalidEvidenceModels.Contains("evidence mileage") &&
                   invalidEvidenceModels.Contains("evidence substring"), "22.2: year, mileage and substring are not price evidence");
             check(normalizedRepeat, "21.2: adjacent duplicate trim tokens are normalized");
-            check(new[] { "evidence inline", "evidence grouped", "evidence toman" }.All(eligibleEvidence.Contains) &&
+            check(new[] { "evidence inline", "evidence grouped", "evidence toman", "evidence affordable" }.All(eligibleEvidence.Contains) &&
                 invalidEvidenceModels.Contains("evidence decimal conflict") && identityContactRejected,
                 "21.3/22.4 SQL accepts documented price formats, rejects decimal mismatch and contact identities");
         }
@@ -1424,6 +1428,19 @@ internal static class ArchiveComparisonChecks
               evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "mileage missing").GetProperty("Status").GetString() == "Approved",
             "22.18 mileage spread over 10k rejected; exact boundary and missing single evidence preserved");
 
+        // A legacy mixed-year record cannot remain as a second public reference after a fresh scan.
+        long legacyMultiId, manualApprovedId;
+        await using (var context = new CarShowContext(options))
+        {
+            var legacy = new Car { Name = "Legacy multi-year", IsReferenceApproved = true,
+                Description = """{"Type":"TelegramPriceReference","ModelName":"history exact","TipName":"trim","CurrentYears":{"2025":{"ReferencePriceBillion":3.2},"2026":{"ReferencePriceBillion":3.5}}}""" };
+            var manualApproved = new Car { Name = "Manual approved inventory", Slug = "manual-approved", IsReferenceApproved = true };
+            context.Cars.AddRange(legacy, manualApproved);
+            await context.SaveChangesAsync(ct);
+            legacyMultiId = legacy.Id; manualApprovedId = manualApproved.Id;
+            context.CarPriceHistories.Add(new CarPriceHistory { CarId = legacy.Id, MarketPrice = 3_200_000_000m, Date = DateTime.UtcNow });
+            await context.SaveChangesAsync(ct);
+        }
         // An actual price transition, repeated scan, disappearance and return must preserve the same ID/history.
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         await AddAd("History exact", "trim", "2025", "4000");
@@ -1433,6 +1450,10 @@ internal static class ArchiveComparisonChecks
         {
             var car = await context.Cars.SingleAsync(c => c.IsReferenceApproved && !c.IsDelete && c.Name == "history exact trim", ct);
             priceHistoryId = car.Id;
+            check(await context.Cars.AnyAsync(c => c.Id == legacyMultiId && c.IsDelete && !c.IsReferenceApproved, ct) &&
+                  await context.CarPriceHistories.AnyAsync(h => h.CarId == legacyMultiId, ct) &&
+                  await context.Cars.AnyAsync(c => c.Id == manualApprovedId && !c.IsDelete && c.IsReferenceApproved, ct),
+                "22.14 retire typed mixed-year archive record without deleting history or manual approved inventory");
             car.FactoryPrice = 3_000_000_000m;
             await context.SaveChangesAsync(ct);
         }

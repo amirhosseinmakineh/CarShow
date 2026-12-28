@@ -487,7 +487,8 @@ public sealed partial class TelegramScanService
                 ct.ThrowIfCancellationRequested();
                 var (metadataSlug, conditionAware) = ReadReferenceSlug(old.Car.Description);
                 // Unknown/manual inventory is not owned by the archive scanner.
-                if (!old.Car.Slug.StartsWith("archive-", StringComparison.Ordinal) && metadataSlug is null)
+                if (!old.Car.Slug.StartsWith("archive-", StringComparison.Ordinal) && metadataSlug is null &&
+                    !IsLegacyMultiYearReference(old.Car.Description))
                     continue;
                 string[] candidates = cars.ContainsKey(old.Car.Slug) ? new[] { old.Car.Slug }
                     : metadataSlug is not null && cars.ContainsKey(metadataSlug) ? new[] { metadataSlug }
@@ -746,6 +747,21 @@ public sealed partial class TelegramScanService
     {
         var identity = JsonSerializer.SerializeToUtf8Bytes(condition is null ? new[] { model, trim, year } : new[] { model, trim, year, condition });
         return "archive-" + Convert.ToHexStringLower(SHA256.HashData(identity));
+    }
+
+    private static bool IsLegacyMultiYearReference(string description)
+    {
+        if (string.IsNullOrWhiteSpace(description)) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(description);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("Type", out var type) && type.ValueKind == JsonValueKind.String &&
+                type.GetString() == "TelegramPriceReference" &&
+                root.TryGetProperty("CurrentYears", out var years) && years.ValueKind == JsonValueKind.Object;
+        }
+        catch (JsonException) { return false; }
     }
 
     private static (string? Slug, bool ConditionAware) ReadReferenceSlug(string description)
