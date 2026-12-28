@@ -67,64 +67,14 @@ public sealed class TelegramManagementController : ControllerBase
     [HttpGet("status")]
     public async Task<IActionResult> GetStatus(CancellationToken cancellationToken)
     {
+        await _status.EnsureSchemaAsync(cancellationToken);
         return Ok(await _status.ReadAsync(cancellationToken));
-    }
-
-    // Current SQL scanner stores one year per Car; older archives stored CurrentYears.
-    // Return only positive, approved price evidence and do not invent a missing year/price.
-    internal static IReadOnlyList<JsonObject> ReadPersistedReferences(string name, string description,
-        decimal marketPrice, decimal factoryPrice)
-    {
-        var items = new List<JsonObject>();
-        if (string.IsNullOrWhiteSpace(description)) return items;
-        JsonObject? metadata;
-        try { metadata = JsonNode.Parse(description) as JsonObject; }
-        catch (System.Text.Json.JsonException) { return items; }
-        if (metadata is null || metadata["Type"] is not JsonValue type ||
-            !type.TryGetValue<string>(out var marker) || marker != "TelegramPriceReference") return items;
-        if (metadata["ComparisonApproved"] is JsonValue approval && approval.TryGetValue<bool>(out var approved) && !approved)
-            return items;
-
-        static decimal Positive(JsonNode? node) =>
-            node is JsonValue value && value.TryGetValue<decimal>(out var price) && price > 0 ? price : 0;
-        static bool ValidYear(string? raw) => int.TryParse(raw,
-            System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var year)
-            && (year is >= 1300 and <= 1499 || year is >= 1900 && year <= DateTime.UtcNow.Year + 1);
-        void Add(JsonObject source, string year, decimal priceToman)
-        {
-            if (!ValidYear(year) || priceToman <= 0 || priceToman >= 1_000_000_000_000m) return;
-            var item = (JsonObject)source.DeepClone();
-            item.Remove("CurrentYears");
-            item["Name"] = name;
-            item["Year"] = year;
-            item["ModelName"] = metadata["ModelName"]?.DeepClone();
-            item["TipName"] = metadata["TipName"]?.DeepClone();
-            item["ReferencePriceToman"] = priceToman;
-            item["ReferencePriceBillion"] = priceToman / 1_000_000_000m;
-            // A legacy mixed-year car has no proven year-specific factory price.
-            if (ReferenceEquals(source, metadata) && factoryPrice > 0) item["FactoryPriceToman"] = factoryPrice;
-            items.Add(item);
-        }
-
-        if (metadata["Year"] is JsonValue yearNode && ValidYear(yearNode.ToString()))
-        {
-            var price = metadata.ContainsKey("ReferencePriceToman") ?
-                (Positive(metadata["ReferencePriceToman"]) > 0 ? marketPrice : 0) :
-                Positive(metadata["ReferencePriceBillion"]) * 1_000_000_000m;
-            Add(metadata, yearNode.ToString(), price);
-        }
-        else if (metadata["CurrentYears"] is JsonObject years)
-        {
-            foreach (var year in years)
-                if (year.Value is JsonObject reference)
-                    Add(reference, year.Key, Positive(reference["ReferencePriceBillion"]) * 1_000_000_000m);
-        }
-        return items;
     }
 
     [HttpGet("results")]
     public async Task<IActionResult> GetResults(CancellationToken cancellationToken)
     {
+        await _status.EnsureSchemaAsync(cancellationToken);
         var payload = await _status.ReadResultsAsync(cancellationToken);
         var json = System.Text.Json.JsonSerializer.SerializeToNode(payload);
         var results = json?["results"] as JsonObject;
@@ -133,13 +83,27 @@ public sealed class TelegramManagementController : ControllerBase
         {
             var rows = await _db.Cars.AsNoTracking()
                 .Where(car => car.IsReferenceApproved && !car.IsDelete)
-                .Select(car => new { car.Name, car.Description, car.MarketPrice, car.FactoryPrice })
+                .Select(car => new { car.Name, car.Description })
                 .ToListAsync(cancellationToken);
             references = new JsonArray();
             foreach (var row in rows)
             {
-                foreach (var item in ReadPersistedReferences(row.Name, row.Description, row.MarketPrice, row.FactoryPrice))
+                if (string.IsNullOrWhiteSpace(row.Description)) continue;
+                JsonObject? metadata;
+                try { metadata = JsonNode.Parse(row.Description) as JsonObject; }
+                catch (System.Text.Json.JsonException) { continue; }
+                if (metadata?["Type"]?.ToString() != "TelegramPriceReference") continue;
+                if (metadata["CurrentYears"] is not JsonObject years) continue;
+                foreach (var year in years)
+                {
+                    if (year.Value is not JsonObject reference) continue;
+                    var item = (JsonObject)reference.DeepClone();
+                    item["Name"] = row.Name;
+                    item["Year"] = year.Key;
+                    item["ModelName"] = metadata["ModelName"]?.DeepClone();
+                    item["TipName"] = metadata["TipName"]?.DeepClone();
                     references.Add(item);
+                }
             }
             results ??= new JsonObject();
             results["References"] = references;
@@ -183,4 +147,3 @@ public sealed class TelegramManagementController : ControllerBase
         return Ok(json);
     }
 }
-

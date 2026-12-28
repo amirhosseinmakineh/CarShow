@@ -87,11 +87,8 @@ internal static class ReplayArchiveChecks
               refs.All(x => x.GetProperty("ReferencePriceBillion").GetDecimal() > 0),
             "21.6 archive replay publishes only positive approved references");
         check(groups.Where(g => g.GetProperty("Status").GetString() == "Approved").All(g =>
-            g.GetProperty("MaxPriceBillion").GetDecimal() < g.GetProperty("MinPriceBillion").GetDecimal() * 1.015m &&
-            (g.GetProperty("Condition").GetString() != "Used" ||
-             g.GetProperty("MinMileage").ValueKind == JsonValueKind.Null ||
-             g.GetProperty("MaxMileage").GetInt32() - g.GetProperty("MinMileage").GetInt32() <= TelegramScanService.MaxUsedMileageDifference)),
-            "21.6 replay approves no group violating price or mileage spread");
+            g.GetProperty("MaxPriceBillion").GetDecimal() < g.GetProperty("MinPriceBillion").GetDecimal() * 1.015m),
+            "Rollback replay: approved groups retain the original 1.5% price spread rule");
         async Task<(long[] Ids, int Histories)> Snapshot()
         {
             await using var db = new CarShowContext(options);
@@ -120,6 +117,7 @@ internal static class ReplayArchiveChecks
             cmd.CommandText = "SELECT ISNULL(MAX(Id), 0) FROM dbo.TelegramScanJobs;";
             return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
         }
+        await scanStatus.EnsureSchemaAsync(ct);
         var priorId = await LatestId();
         JsonElement second;
         await worker.StartAsync(ct);
@@ -129,7 +127,7 @@ internal static class ReplayArchiveChecks
             JsonElement current;
             while (true)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
+                await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
                 if (await LatestId() <= priorId) continue;
                 current = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.GetStatus(ct)).Value);
                 if (current.GetProperty("status").GetString() is not ("Running" or "Pending")) break;
