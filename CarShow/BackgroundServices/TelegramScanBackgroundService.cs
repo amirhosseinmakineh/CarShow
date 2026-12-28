@@ -8,10 +8,12 @@ namespace CarShow.BackgroundServices;
 public sealed class TelegramScanStatus
 {
     private readonly string _connectionString;
-    public TelegramScanStatus(IConfiguration config)
+    private readonly ILogger<TelegramScanStatus>? _logger;
+    public TelegramScanStatus(IConfiguration config, ILogger<TelegramScanStatus>? logger = null)
     {
         _connectionString = config.GetConnectionString("CarShow")
             ?? throw new InvalidOperationException("CarShow connection string missing.");
+        _logger = logger;
     }
 
     public SqlConnection CreateConnection() => new(_connectionString);
@@ -127,47 +129,64 @@ public sealed class TelegramScanStatus
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private async Task RecoverOrphanedOnReadAsync(SqlConnection readConnection, CancellationToken ct)
-    {
-        // Avoid competing with a worker during ordinary polling. The short age guard
-        // is not a timeout: an older active worker is protected by its session lock.
-        await using var probe = readConnection.CreateCommand();
-        probe.CommandText = """
-            SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.TelegramScanJobs WHERE Status = N'Running'
-                    AND StartedAt <= DATEADD(second, -30, SYSDATETIMEOFFSET()))
-                AND APPLOCK_TEST(N'public', @resource, N'Exclusive', N'Session') = 1 THEN 1 ELSE 0 END;
-            """;
-        probe.Parameters.AddWithValue("@resource", ScanLockResource);
-        if (Convert.ToInt32(await probe.ExecuteScalarAsync(ct)) != 1) return;
+    private const string RecoveryWarning = "The saved scan status is available, but automatic recovery could not be completed. No final result is confirmed.";
 
-        // APPLOCK_TEST is only a cheap probe; acquire the actual lock before recovery.
-        await using var lockConnection = CreateLockConnection();
-        await lockConnection.OpenAsync(ct);
-        if (await AcquireScanLockAsync(lockConnection, 0, ct) >= 0)
-            await RecoverRunningJobsAsync(lockConnection, ct);
+    private static bool IsStaleRunning(string status, DateTimeOffset startedAt) =>
+        status == "Running" && startedAt <= DateTimeOffset.UtcNow.AddSeconds(-30);
+
+    // First read the state. Only a genuinely old Running record needs the optional
+    // recovery path. Never make an ordinary status/results GET depend on a write,
+    // APPLOCK_TEST, DDL, or a second SQL connection for an already-terminal job.
+    private async Task<(T? Snapshot, string? Warning)> ReadWithRecoveryAsync<T>(
+        Func<CancellationToken, Task<T?>> read, Func<T, bool> needsRecovery, CancellationToken ct) where T : class
+    {
+        var snapshot = await read(ct);
+        if (snapshot is null || !needsRecovery(snapshot)) return (snapshot, null);
+
+        // Bound optional work independently of the primary read. A locked/live scan
+        // is not a failure; the existing session lock still protects it.
+        using var recovery = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        recovery.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            await using var lockConnection = CreateLockConnection();
+            await lockConnection.OpenAsync(recovery.Token);
+            var code = await AcquireScanLockAsync(lockConnection, 0, recovery.Token);
+            if (code == -1) return (snapshot, null); // Another session owns the scan lock.
+            if (code < 0)
+            {
+                _logger?.LogWarning("Optional Telegram scan recovery lock returned {LockCode}.", code);
+                return (snapshot, RecoveryWarning);
+            }
+            await RecoverRunningJobsAsync(lockConnection, recovery.Token);
+            return (await read(recovery.Token), null);
+        }
+        catch (SqlException ex) when (!ct.IsCancellationRequested)
+        {
+            _logger?.LogWarning("Optional Telegram scan recovery failed (SQL error {SqlNumber}). Returning previously read status.", ex.Number);
+            return (snapshot, RecoveryWarning);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && recovery.IsCancellationRequested)
+        {
+            _logger?.LogWarning("Optional Telegram scan recovery exceeded its deadline. Returning previously read status.");
+            return (snapshot, RecoveryWarning);
+        }
     }
 
-    public async Task<object> ReadResultsAsync(CancellationToken ct)
+    private sealed record StatusSnapshot(string Status, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt,
+        int? TotalChannels, int? CompletedChannels, int? FailedChannels, int? MessagesProcessed,
+        int? ParsedCars, int? ReferenceCount, int? SavedCars, string? ChannelErrors, string? Error);
+    private sealed record ResultSnapshot(string Status, DateTimeOffset StartedAt, string? ResultsJson, string? Error, bool LegacySchema);
+
+    private static int? ReadCount(SqlDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : reader.GetInt32(ordinal);
+    private static string? ReadString(SqlDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+
+    private async Task<StatusSnapshot?> ReadStatusSnapshotAsync(CancellationToken ct)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(ct);
-        await RecoverOrphanedOnReadAsync(connection, ct);
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT TOP (1) Status, ResultsJson, Error FROM dbo.TelegramScanJobs ORDER BY Id DESC";
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct))
-            return new { status = "Pending", message = "No scan has been started." };
-        var status = reader.GetString(0);
-        JsonElement? results = reader.IsDBNull(1) ? null : JsonSerializer.Deserialize<JsonElement>(reader.GetString(1));
-        var error = reader.IsDBNull(2) ? null : reader.GetString(2);
-        return new { status, results, error };
-    }
-
-    public async Task<object> ReadAsync(CancellationToken ct)
-    {
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(ct);
-        await RecoverOrphanedOnReadAsync(connection, ct);
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT TOP (1) Status, StartedAt, FinishedAt, TotalChannels,
@@ -175,23 +194,104 @@ public sealed class TelegramScanStatus
                 ReferenceCount, SavedCars, ChannelErrors, Error
             FROM dbo.TelegramScanJobs ORDER BY Id DESC;
             """;
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct))
-            return new { status = "Pending" };
+        try
+        {
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct)) return null;
+            return new StatusSnapshot(reader.GetString(0), reader.GetDateTimeOffset(1),
+                reader.IsDBNull(2) ? null : reader.GetDateTimeOffset(2),
+                ReadCount(reader, 3), ReadCount(reader, 4), ReadCount(reader, 5), ReadCount(reader, 6),
+                ReadCount(reader, 7), ReadCount(reader, 8), ReadCount(reader, 9),
+                ReadString(reader, 10), ReadString(reader, 11));
+        }
+        catch (SqlException ex) when (ex.Number == 208)
+        {
+            // No scan job table yet. Only the worker creates/upgrades it.
+            // Do not swallow permission errors, connection errors or other SQL failures.
+            return null;
+        }
+    }
+
+    private async Task<ResultSnapshot?> ReadResultSnapshotAsync(CancellationToken ct)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(ct);
+        // A pre-upgrade production DB may not have ResultsJson yet. The read-only
+        // endpoint still exposes status, and the controller can use persisted references.
+        await using var metadata = connection.CreateCommand();
+        metadata.CommandText = "SELECT CASE WHEN COL_LENGTH(N'dbo.TelegramScanJobs', N'ResultsJson') IS NULL THEN 0 ELSE 1 END;";
+        var hasReport = Convert.ToInt32(await metadata.ExecuteScalarAsync(ct)) == 1;
+        await using var command = connection.CreateCommand();
+        command.CommandText = hasReport
+            ? "SELECT TOP (1) Status, StartedAt, ResultsJson, Error FROM dbo.TelegramScanJobs ORDER BY Id DESC;"
+            : "SELECT TOP (1) Status, StartedAt, CAST(NULL AS nvarchar(max)), Error FROM dbo.TelegramScanJobs ORDER BY Id DESC;";
+        try
+        {
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct)) return null;
+            return new ResultSnapshot(reader.GetString(0), reader.GetDateTimeOffset(1),
+                ReadString(reader, 2), ReadString(reader, 3), !hasReport);
+        }
+        catch (SqlException ex) when (ex.Number == 208) { return null; }
+    }
+
+    public async Task<object> ReadResultsAsync(CancellationToken ct)
+    {
+        var (snapshot, recoveryWarning) = await ReadWithRecoveryAsync(ReadResultSnapshotAsync,
+            x => IsStaleRunning(x.Status, x.StartedAt), ct);
+        if (snapshot is null) return new { status = "Pending", message = "No scan has been started." };
+        JsonElement? results = null;
+        string? reportWarning = snapshot.LegacySchema ? "The scan report column is not initialized; no stored report is available." : null;
+        if (!string.IsNullOrWhiteSpace(snapshot.ResultsJson))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<JsonElement>(snapshot.ResultsJson);
+                if (parsed.ValueKind == JsonValueKind.Object) results = parsed;
+                else if (parsed.ValueKind != JsonValueKind.Null) reportWarning = "The stored scan report is not a JSON object.";
+            }
+            catch (JsonException)
+            {
+                reportWarning = "The stored scan report contains invalid JSON.";
+                _logger?.LogWarning("Invalid persisted Telegram scan report JSON; returning saved status without the report.");
+            }
+        }
+        return new { status = snapshot.Status, results, error = snapshot.Error ?? recoveryWarning ?? reportWarning,
+            recoveryWarning, reportWarning };
+    }
+
+    public async Task<object> ReadAsync(CancellationToken ct)
+    {
+        var (snapshot, recoveryWarning) = await ReadWithRecoveryAsync(ReadStatusSnapshotAsync,
+            x => IsStaleRunning(x.Status, x.StartedAt), ct);
+        if (snapshot is null) return new { status = "Pending" };
+        Dictionary<string, string>? channelErrors = null;
+        string? dataWarning = null;
+        if (!string.IsNullOrWhiteSpace(snapshot.ChannelErrors))
+        {
+            try { channelErrors = JsonSerializer.Deserialize<Dictionary<string, string>>(snapshot.ChannelErrors); }
+            catch (JsonException)
+            {
+                dataWarning = "The stored channel error details contain invalid JSON.";
+                _logger?.LogWarning("Invalid persisted Telegram channel error JSON; returning saved scan status without channel details.");
+            }
+        }
         return new
         {
-            status = reader.GetString(0),
-            startedAt = reader.GetDateTimeOffset(1),
-            finishedAt = reader.IsDBNull(2) ? (DateTimeOffset?)null : reader.GetDateTimeOffset(2),
-            totalChannels = reader.GetInt32(3),
-            completedChannels = reader.GetInt32(4),
-            failedChannels = reader.GetInt32(5),
-            messagesProcessed = reader.GetInt32(6),
-            parsedCars = reader.GetInt32(7),
-            referenceCount = reader.GetInt32(8),
-            savedCars = reader.GetInt32(9),
-            channelErrors = JsonSerializer.Deserialize<Dictionary<string, string>>(reader.GetString(10)),
-            error = reader.IsDBNull(11) ? null : reader.GetString(11)
+            status = snapshot.Status,
+            startedAt = snapshot.StartedAt,
+            finishedAt = snapshot.FinishedAt,
+            totalChannels = snapshot.TotalChannels,
+            completedChannels = snapshot.CompletedChannels,
+            failedChannels = snapshot.FailedChannels,
+            messagesProcessed = snapshot.MessagesProcessed,
+            parsedCars = snapshot.ParsedCars,
+            referenceCount = snapshot.ReferenceCount,
+            savedCars = snapshot.SavedCars,
+            channelErrors,
+            error = snapshot.Error ?? recoveryWarning ?? dataWarning,
+            recoveryWarning,
+            dataWarning
         };
     }
 }

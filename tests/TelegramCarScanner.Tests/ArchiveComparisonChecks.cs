@@ -13,6 +13,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.Mvc;
+using CarShow.Controllers;
 
 internal static class ArchiveComparisonChecks
 {
@@ -452,6 +454,7 @@ internal static class ArchiveComparisonChecks
             await using var sqlConnection = new SqlConnection(configuration.ConnectionString);
             await sqlConnection.OpenAsync(ct);
             await VerifyScanJobRecoveryAsync(configuration.ConnectionString, sqlConnection, check, ct);
+            await VerifyStatusReadIsolationAsync(configuration.ConnectionString, sqlConnection, check, ct);
             await VerifyAsync(sqlConnection, options, configuration.ConnectionString, sql, check, ct);
         }
         finally
@@ -514,6 +517,110 @@ internal static class ArchiveComparisonChecks
         }
         var resultRecovery = JsonSerializer.SerializeToElement(await status.ReadResultsAsync(ct));
         check(resultRecovery.GetProperty("status").GetString() == "Failed", "Scan recovery: results polling independently reconciles an orphan");
+    }
+
+    private static async Task VerifyStatusReadIsolationAsync(string connectionString, SqlConnection sqlConnection,
+        Action<bool, string> check, CancellationToken ct)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["ConnectionStrings:CarShow"] = connectionString }).Build();
+        var owner = new TelegramScanStatus(configuration);
+        var login = "ScanStatusReader_" + Guid.NewGuid().ToString("N");
+        var password = "Test!aA1" + Guid.NewGuid().ToString("N");
+        // Dedicated least-privilege SQL identity in the disposable integration DB.
+        // No production credentials, permissions, or schema are touched by this test.
+        await ExecuteAsync(sqlConnection, $"CREATE LOGIN [{login}] WITH PASSWORD = '{password}', CHECK_POLICY = OFF;", ct);
+        try
+        {
+            await ExecuteAsync(sqlConnection, $"CREATE USER [{login}] FOR LOGIN [{login}]; GRANT SELECT ON dbo.TelegramScanJobs TO [{login}]; GRANT SELECT ON dbo.Cars TO [{login}];", ct);
+            var limitedConnection = new SqlConnectionStringBuilder(connectionString)
+                { UserID = login, Password = password, IntegratedSecurity = false, Pooling = false }.ConnectionString;
+            var limitedConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                { ["ConnectionStrings:CarShow"] = limitedConnection }).Build();
+            var reader = new TelegramScanStatus(limitedConfig);
+            var options = new DbContextOptionsBuilder<CarShowContext>().UseSqlServer(limitedConnection).Options;
+            await using var context = new CarShowContext(options);
+            // These GET actions do not use the queue; the controller is tested with the
+            // actual restricted SQL connection and context rather than a mocked status.
+            var controller = new TelegramManagementController(null!, reader, context);
+            long staleId;
+            await using (var c = owner.CreateLockConnection())
+            {
+                await c.OpenAsync(ct);
+                staleId = await owner.StartAsync(c, ct);
+            }
+            await ExecuteAsync(sqlConnection, $"UPDATE dbo.TelegramScanJobs SET StartedAt = DATEADD(minute, -10, SYSDATETIMEOFFSET()) WHERE Id = {staleId};", ct);
+            // Reproduce the old regression: GET called this UPDATE before reading and
+            // threw a real SQL permission error despite the SELECT being permitted.
+            await using (var limitedLock = reader.CreateLockConnection())
+            {
+                await limitedLock.OpenAsync(ct);
+                check(await TelegramScanStatus.AcquireScanLockAsync(limitedLock, 0, ct) >= 0,
+                    "Status API regression: restricted login can acquire the session lock");
+                try
+                {
+                    await TelegramScanStatus.RecoverRunningJobsAsync(limitedLock, ct);
+                    check(false, "Status API regression must reproduce denied recovery UPDATE");
+                }
+                catch (SqlException ex) when (ex.Number == 229)
+                {
+                    check(true, "Status API regression reproduced: optional recovery UPDATE gets SQL 229 with SELECT-only account");
+                }
+            }
+            var deniedRecovery = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.GetStatus(ct)).Value);
+            check(deniedRecovery.GetProperty("status").GetString() == "Running" &&
+                  deniedRecovery.GetProperty("recoveryWarning").ValueKind == JsonValueKind.String &&
+                  deniedRecovery.GetProperty("error").ValueKind == JsonValueKind.String,
+                "Status API: actual GET returns saved Running state and explicit warning even when recovery SQL is denied");
+            var reportDespiteRecovery = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.GetResults(ct)).Value);
+            check(reportDespiteRecovery.GetProperty("status").GetString() == "Running" &&
+                  reportDespiteRecovery.GetProperty("recoveryWarning").ValueKind == JsonValueKind.String &&
+                  reportDespiteRecovery.GetProperty("results").GetProperty("ReferenceSource").GetString() == "PersistedApprovedCars",
+                "Status API: actual report GET preserves status and existing approved-reference fallback despite denied recovery");
+            // Now recover with the real writer and confirm the restricted GET displays
+            // final status without needing to acquire a scan lock or perform an UPDATE.
+            var recovered = JsonSerializer.SerializeToElement(await owner.ReadAsync(ct));
+            check(recovered.GetProperty("status").GetString() == "Failed", "Status API: authorized recovery remains functional");
+            var terminal = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.GetStatus(ct)).Value);
+            check(terminal.GetProperty("status").GetString() == "Failed" && terminal.GetProperty("recoveryWarning").ValueKind == JsonValueKind.Null,
+                "Status API: terminal status read requires no recovery authority");
+
+            // Reproduce the other old GET failure on a legacy schema: the previous
+            // controller called EnsureSchemaAsync and tried ALTER TABLE on every poll.
+            await ExecuteAsync(sqlConnection, "ALTER TABLE dbo.TelegramScanJobs DROP COLUMN ResultsJson;", ct);
+            try
+            {
+                await reader.EnsureSchemaAsync(ct);
+                check(false, "Status API regression must reproduce denied legacy schema ALTER");
+            }
+            catch (SqlException ex) when (ex.Number is 229 or 15151 or 4902)
+            {
+                check(true, "Status API regression reproduced: legacy report column cannot be initialized by restricted login");
+            }
+            var legacyStatus = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.GetStatus(ct)).Value);
+            var legacyReport = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.GetResults(ct)).Value);
+            check(legacyStatus.GetProperty("status").GetString() == "Failed" &&
+                  legacyReport.GetProperty("status").GetString() == "Failed" &&
+                  legacyReport.GetProperty("reportWarning").ValueKind == JsonValueKind.String,
+                "Status API: both actual GET actions work against legacy report schema without DDL");
+            await using (var columnCheck = sqlConnection.CreateCommand())
+            {
+                columnCheck.CommandText = "SELECT CASE WHEN COL_LENGTH(N'dbo.TelegramScanJobs', N'ResultsJson') IS NULL THEN 0 ELSE 1 END;";
+                check(Convert.ToInt32(await columnCheck.ExecuteScalarAsync(ct)) == 0,
+                    "Status API: legacy report GET does not modify schema");
+            }
+            await owner.EnsureSchemaAsync(ct);
+            await ExecuteAsync(sqlConnection, "UPDATE dbo.TelegramScanJobs SET ChannelErrors = N'not-json', ResultsJson = N'not-json' WHERE Id = (SELECT MAX(Id) FROM dbo.TelegramScanJobs);", ct);
+            var badChannels = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.GetStatus(ct)).Value);
+            var badReport = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.GetResults(ct)).Value);
+            check(badChannels.GetProperty("status").GetString() == "Failed" && badChannels.GetProperty("dataWarning").ValueKind == JsonValueKind.String &&
+                  badReport.GetProperty("status").GetString() == "Failed" && badReport.GetProperty("reportWarning").ValueKind == JsonValueKind.String,
+                "Status API: corrupt saved JSON cannot hide scan status; explicit warnings and fallback remain available");
+        }
+        finally
+        {
+            await ExecuteAsync(sqlConnection, $"DROP USER IF EXISTS [{login}]; DROP LOGIN [{login}];", CancellationToken.None);
+        }
     }
 
     private static async Task VerifyAsync(SqlConnection sqlConnection, DbContextOptions<CarShowContext> options,

@@ -67,7 +67,6 @@ public sealed class TelegramManagementController : ControllerBase
     [HttpGet("status")]
     public async Task<IActionResult> GetStatus(CancellationToken cancellationToken)
     {
-        await _status.EnsureSchemaAsync(cancellationToken);
         return Ok(await _status.ReadAsync(cancellationToken));
     }
 
@@ -126,7 +125,6 @@ public sealed class TelegramManagementController : ControllerBase
     [HttpGet("results")]
     public async Task<IActionResult> GetResults(CancellationToken cancellationToken)
     {
-        await _status.EnsureSchemaAsync(cancellationToken);
         var payload = await _status.ReadResultsAsync(cancellationToken);
         var json = System.Text.Json.JsonSerializer.SerializeToNode(payload);
         var results = json?["results"] as JsonObject;
