@@ -12,6 +12,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 internal static class ArchiveComparisonChecks
 {
@@ -372,6 +373,44 @@ internal static class ArchiveComparisonChecks
             "SQL excludes prices without their own vehicle evidence before grouping");
         check(sql.Contains("WHEN Transmission = 'Automatic'") && sql.Contains("WHEN Transmission = 'Manual'"),
             "Phase 21 SQL: technical gearbox evidence is retained during grouping");
+        check(!System.Text.RegularExpressions.Regex.IsMatch(sql, @"\b(?:GREATEST|LEAST)\s*\(", System.Text.RegularExpressions.RegexOptions.IgnoreCase) &&
+              sql.Contains("OPENJSON(N'[\"' + REPLACE(STRING_ESCAPE"),
+            "Scan recovery: stable ordered token splitting and mileage peers do not require SQL Server 2022");
+
+        // The deadline must cancel the underlying task and await cooperative cleanup,
+        // not release the scan lock while the operation continues in the background.
+        var cleanedUp = false;
+        try
+        {
+            await TelegramScanBackgroundService.RunWithDeadlineAsync(async token =>
+            {
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+                finally { cleanedUp = true; }
+                return new TelegramScanOutcome(200, new { });
+            }, TimeSpan.FromMilliseconds(50), CancellationToken.None);
+            check(false, "Scan deadline rejects an indefinitely waiting operation");
+        }
+        catch (TimeoutException)
+        {
+            check(cleanedUp, "Scan deadline cancels the operation and waits for cleanup");
+        }
+        using (var shutdown = new CancellationTokenSource())
+        {
+            shutdown.Cancel();
+            try
+            {
+                await TelegramScanBackgroundService.RunWithDeadlineAsync(async token =>
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    return new TelegramScanOutcome(200, new { });
+                }, TimeSpan.FromSeconds(1), shutdown.Token);
+                check(false, "Host shutdown cancellation must propagate");
+            }
+            catch (OperationCanceledException) { check(true, "Host shutdown is not misclassified as a scan timeout"); }
+        }
+        var fastResult = await TelegramScanBackgroundService.RunWithDeadlineAsync(
+            _ => Task.FromResult(new TelegramScanOutcome(200, new { })), TimeSpan.FromSeconds(1), CancellationToken.None);
+        check(fastResult.StatusCode == 200, "Scan deadline preserves a successful outcome");
 
         var server = Environment.GetEnvironmentVariable("CARSHOW_TEST_SQL_SERVER");
         if (string.IsNullOrWhiteSpace(server))
@@ -412,7 +451,8 @@ internal static class ArchiveComparisonChecks
             await cleanup.Database.EnsureCreatedAsync(ct);
             await using var sqlConnection = new SqlConnection(configuration.ConnectionString);
             await sqlConnection.OpenAsync(ct);
-            await VerifyAsync(sqlConnection, options, sql, check, ct);
+            await VerifyScanJobRecoveryAsync(configuration.ConnectionString, sqlConnection, check, ct);
+            await VerifyAsync(sqlConnection, options, configuration.ConnectionString, sql, check, ct);
         }
         finally
         {
@@ -422,8 +462,62 @@ internal static class ArchiveComparisonChecks
         }
     }
 
+    private static async Task VerifyScanJobRecoveryAsync(string connectionString, SqlConnection sqlConnection,
+        Action<bool, string> check, CancellationToken ct)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["ConnectionStrings:CarShow"] = connectionString }).Build();
+        var status = new TelegramScanStatus(configuration);
+        await status.EnsureSchemaAsync(ct);
+        check(JsonSerializer.SerializeToElement(await status.ReadAsync(ct)).GetProperty("status").GetString() == "Pending",
+            "Scan recovery: empty jobs report Pending");
+        long completedId;
+        await using (var live = status.CreateLockConnection())
+        {
+            await live.OpenAsync(ct);
+            check(await TelegramScanStatus.AcquireScanLockAsync(live, 0, ct) >= 0,
+                "Scan recovery: worker owns exclusive session lock");
+            completedId = await status.StartAsync(live, ct);
+            await status.UpdateAsync(completedId, "Completed", 0, new TelegramScanOutcome(200, new { ReferenceCount = 1 }), null, ct);
+            await status.StartAsync(live, ct);
+            // Make the job old enough for a recovery probe without waiting 30s.
+            await ExecuteAsync(sqlConnection, "UPDATE dbo.TelegramScanJobs SET StartedAt = DATEADD(minute, -10, SYSDATETIMEOFFSET()) WHERE Status = N'Running';", ct);
+            var active = JsonSerializer.SerializeToElement(await status.ReadAsync(ct));
+            check(active.GetProperty("status").GetString() == "Running" && active.GetProperty("error").ValueKind == JsonValueKind.Null,
+                "Scan recovery: old but locked active job is never marked failed");
+            var activeResults = JsonSerializer.SerializeToElement(await status.ReadResultsAsync(ct));
+            check(activeResults.GetProperty("status").GetString() == "Running", "Scan recovery: results polling does not interrupt an active scan");
+        } // Simulate process loss: dedicated SQL session and its lock are released.
+        var recovered = JsonSerializer.SerializeToElement(await status.ReadAsync(ct));
+        check(recovered.GetProperty("status").GetString() == "Failed" &&
+              recovered.GetProperty("finishedAt").ValueKind != JsonValueKind.Null &&
+              recovered.GetProperty("error").GetString()!.Contains("without recording a final scan result"),
+            "Scan recovery: status polling terminates an orphaned Running job with explicit error");
+        var failedResults = JsonSerializer.SerializeToElement(await status.ReadResultsAsync(ct));
+        check(failedResults.GetProperty("status").GetString() == "Failed" && failedResults.GetProperty("error").ValueKind == JsonValueKind.String,
+            "Scan recovery: failure is available without a completed scan export");
+        await using (var command = sqlConnection.CreateCommand())
+        {
+            command.CommandText = "SELECT COUNT(*) FROM dbo.TelegramScanJobs WHERE Id = @id AND Status = N'Completed' AND ResultsJson IS NOT NULL";
+            command.Parameters.AddWithValue("@id", completedId);
+            check(Convert.ToInt32(await command.ExecuteScalarAsync(ct)) == 1,
+                "Scan recovery: prior completed result remains intact");
+        }
+        // Verify recovery also works when the caller uses only the results endpoint.
+        await using (var live = status.CreateLockConnection())
+        {
+            await live.OpenAsync(ct);
+            check(await TelegramScanStatus.AcquireScanLockAsync(live, 0, ct) >= 0,
+                "Scan recovery: another worker can acquire the released lock");
+            await status.StartAsync(live, ct);
+            await ExecuteAsync(sqlConnection, "UPDATE dbo.TelegramScanJobs SET StartedAt = DATEADD(minute, -10, SYSDATETIMEOFFSET()) WHERE Status = N'Running';", ct);
+        }
+        var resultRecovery = JsonSerializer.SerializeToElement(await status.ReadResultsAsync(ct));
+        check(resultRecovery.GetProperty("status").GetString() == "Failed", "Scan recovery: results polling independently reconciles an orphan");
+    }
+
     private static async Task VerifyAsync(SqlConnection sqlConnection, DbContextOptions<CarShowContext> options,
-        string sql, Action<bool, string> check, CancellationToken ct)
+        string configuredConnectionString, string sql, Action<bool, string> check, CancellationToken ct)
     {
         await ExecuteAsync(sqlConnection, """
             CREATE TABLE dbo.TelegramRawArchiveSnapshots (
@@ -435,6 +529,23 @@ internal static class ArchiveComparisonChecks
                 Metadata nvarchar(max) NULL
             );
             """, ct);
+        // Exercise the same RunOnceAsync orchestration used by the manual scan queue,
+        // not just TelegramScanService or the query in isolation.
+        var workerConfiguration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["ConnectionStrings:CarShow"] = configuredConnectionString }).Build();
+        var workerStatus = new TelegramScanStatus(workerConfiguration);
+        var workerServices = new ServiceCollection()
+            .AddScoped(_ => new CarShowContext(options))
+            .AddScoped(sp => new TelegramScanService(NullLogger<TelegramScanService>.Instance,
+                sp.GetRequiredService<CarShowContext>()));
+        await using var workerProvider = workerServices.BuildServiceProvider();
+        using var worker = new TelegramScanBackgroundService(workerProvider.GetRequiredService<IServiceScopeFactory>(),
+            workerStatus, NullLogger<TelegramScanBackgroundService>.Instance, workerConfiguration);
+        var emptyWorker = await worker.RunOnceAsync(ct);
+        var workerCompleted = JsonSerializer.SerializeToElement(await workerStatus.ReadResultsAsync(ct));
+        check(emptyWorker.StatusCode == 200 && workerCompleted.GetProperty("status").GetString() == "Completed" &&
+              workerCompleted.GetProperty("results").ValueKind == JsonValueKind.Object,
+            "Scan recovery: actual worker writes Completed and exportable results even for empty archive");
         await ExecuteAsync(sqlConnection, "INSERT dbo.Catalog (CompanyName, CarName, TrimName, IsDelete) VALUES (N'ایران خودرو', N'دنا', N'اتومات', 0), (N'ایران خودرو', N'دنا', N'دنده', 0);", ct);
         var baseTime = DateTimeOffset.UtcNow.AddMinutes(-10);
         long id = 0;
@@ -778,6 +889,7 @@ internal static class ArchiveComparisonChecks
         await AddAd("Evidence affordable", "trim", "2026", "900", blockEvidence: "قیمت 900 میلیون", priceEvidence: false);
         await AddAd("Evidence contact 09120000000", "trim", "2026", "4200");
         await AddAd("Repeat Repeat", "option option", "2026", "4200");
+        await AddAd("Ordered escape", "zeta zeta a\"b a\"b path\\name path\\name zeta", "2026", "4200");
         await using (var evidenceCommand = sqlConnection.CreateCommand())
         {
             evidenceCommand.CommandText = sql;
@@ -796,6 +908,7 @@ internal static class ArchiveComparisonChecks
             var rejectedPhone = false;
             var invalidEvidenceModels = new HashSet<string>();
             var normalizedRepeat = false;
+            var escapedOrderPreserved = false;
             var eligibleEvidence = new HashSet<string>();
             var identityContactRejected = false;
             while (await evidenceReader.ReadAsync(ct))
@@ -808,6 +921,8 @@ internal static class ArchiveComparisonChecks
                     identityContactRejected = evidenceReader.GetString(evidenceReader.GetOrdinal("Reason")) == "UnknownIdentity";
                 if (model == "repeat" && evidenceReader.GetString(evidenceReader.GetOrdinal("Trim")) == "option")
                     normalizedRepeat = true;
+                if (model == "ordered escape" && evidenceReader.GetString(evidenceReader.GetOrdinal("Trim")) == "zeta a\"b path\\name zeta")
+                    escapedOrderPreserved = true;
                 var raw = evidenceReader.GetOrdinal("RawPrice");
                 if (!evidenceReader.IsDBNull(raw) && evidenceReader.GetString(raw).StartsWith("99.121142854", StringComparison.Ordinal))
                     rejectedPhone = evidenceReader.GetString(evidenceReader.GetOrdinal("Reason")) == "InvalidPrice" &&
@@ -817,6 +932,7 @@ internal static class ArchiveComparisonChecks
             check(invalidEvidenceModels.Contains("evidence year") && invalidEvidenceModels.Contains("evidence mileage") &&
                   invalidEvidenceModels.Contains("evidence substring"), "22.2: year, mileage and substring are not price evidence");
             check(normalizedRepeat, "21.2: adjacent duplicate trim tokens are normalized");
+            check(escapedOrderPreserved, "Scan recovery: quotes and backslashes survive ordered token normalization; nonadjacent repetitions stay distinct");
             check(new[] { "evidence inline", "evidence grouped", "evidence toman", "evidence affordable" }.All(eligibleEvidence.Contains) &&
                 invalidEvidenceModels.Contains("evidence decimal conflict") && identityContactRejected,
                 "21.3/22.4 SQL accepts documented price formats, rejects decimal mismatch and contact identities");
@@ -1409,6 +1525,9 @@ internal static class ArchiveComparisonChecks
         await AddAd("Mileage boundary", "trim", "2025", "3000", condition: "Used", mileage: 10_000);
         await AddAd("Mileage boundary", "trim", "2025", "3010", condition: "Used", mileage: 20_000);
         await AddAd("Mileage missing", "trim", "2025", "3000", condition: "Used");
+        await AddAd("Peer mileage", "target", "2025", "3000", condition: "Used", mileage: 10_000);
+        await AddAd("Peer mileage", "exact", "2025", "3000", condition: "Used", mileage: 20_000);
+        await AddAd("Peer mileage", "outside", "2025", "3000", condition: "Used", mileage: 20_001);
         var evidenceScan = JsonSerializer.SerializeToElement((await ScanAsync(options, ct)).Value);
         var evidenceGroups = evidenceScan.GetProperty("Groups").EnumerateArray().ToArray();
         check(evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "بنز e200").GetProperty("Year").GetInt32() == 1999 &&
@@ -1427,6 +1546,9 @@ internal static class ArchiveComparisonChecks
               evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "mileage boundary").GetProperty("Status").GetString() == "Approved" &&
               evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "mileage missing").GetProperty("Status").GetString() == "Approved",
             "22.18 mileage spread over 10k rejected; exact boundary and missing single evidence preserved");
+        check(evidenceGroups.Single(x => x.GetProperty("Model").GetString() == "peer mileage" &&
+              x.GetProperty("Trim").GetString() == "target").GetProperty("PeerGroupCount").GetInt32() == 1,
+            "Scan recovery: mileage peer range includes exactly 10,000 and excludes 10,001 without GREATEST/LEAST");
 
         // A legacy mixed-year record cannot remain as a second public reference after a fresh scan.
         long legacyMultiId, manualApprovedId;
@@ -1465,6 +1587,18 @@ internal static class ArchiveComparisonChecks
         check(factory.GetProperty("Status").GetString() == "Comparable" &&
               factory.GetProperty("DifferenceToman").GetDecimal() == 1_100_000_000m,
             "22.7 scanner uses persisted exact-reference factory price without overwriting it");
+        var beforeFactoryDiagnosis = await ReadCarsAsync(options, ct);
+        await using (var context = new CarShowContext(options))
+        {
+            var diagnostics = await new TelegramScanService(NullLogger<TelegramScanService>.Instance, context).DiagnoseRejectionsAsync(ct);
+            var diagnosedFactory = JsonSerializer.SerializeToElement(diagnostics.Value).GetProperty("factoryMarketDiagnostics")
+                .EnumerateArray().Single().GetProperty("Comparison");
+            check(diagnosedFactory.GetProperty("Status").GetString() == "Comparable" &&
+                  diagnosedFactory.GetProperty("DifferenceToman").GetDecimal() == 1_100_000_000m,
+                "Scan recovery: read-only diagnostics preserve exact factory comparison");
+        }
+        check((await ReadCarsAsync(options, ct)).SequenceEqual(beforeFactoryDiagnosis),
+            "Scan recovery: factory diagnostics do not modify vehicle rows");
         await ScanAsync(options, ct);
         await ExecuteAsync(sqlConnection, "DELETE dbo.TelegramRawArchiveSnapshots;", ct);
         await AddAd("History exact", "trim", "2026", "4200");
@@ -1500,6 +1634,22 @@ internal static class ArchiveComparisonChecks
         catch (SqlException)
         {
             check((await ReadCarsAsync(options, ct)).SequenceEqual(beforeSqlFailure), "Failed SQL execution preserves cars");
+        }
+        try
+        {
+            await worker.RunOnceAsync(ct);
+            check(false, "Missing archive must fail the actual background worker");
+        }
+        catch (SqlException)
+        {
+            var workerFailed = JsonSerializer.SerializeToElement(await workerStatus.ReadAsync(ct));
+            var failureResults = JsonSerializer.SerializeToElement(await workerStatus.ReadResultsAsync(ct));
+            check(workerFailed.GetProperty("status").GetString() == "Failed" &&
+                  workerFailed.GetProperty("error").ValueKind == JsonValueKind.String &&
+                  workerFailed.GetProperty("finishedAt").ValueKind != JsonValueKind.Null &&
+                  failureResults.GetProperty("status").GetString() == "Failed" &&
+                  (await ReadCarsAsync(options, ct)).SequenceEqual(beforeSqlFailure),
+                "Scan recovery: actual worker writes terminal error and preserves cars when SQL fails");
         }
     }
 

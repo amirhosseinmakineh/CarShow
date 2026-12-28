@@ -148,15 +148,14 @@ public sealed partial class TelegramScanService
         var skipped = refreshCars && approved.Count == 0;
         var refresh = refreshCars && !skipped
             ? await SaveReferenceCarsAsync(approved, displays, ct)
-            : new ReferenceRefresh(0, 0, [], await CountActiveReferenceCarsAsync(ct));
+            : new ReferenceRefresh(0, 0, [], await CountActiveReferenceCarsAsync(ct),
+                approved.Count == 0 ? new Dictionary<string, decimal>(StringComparer.Ordinal)
+                    : await ReadActiveFactoryPricesAsync(ct));
 
-        var factorySlugs = approved.Select(x => ReferenceSlug(x.Model, x.Trim,
-            x.Year.ToString(CultureInfo.InvariantCulture), x.Condition)).ToArray();
-        var factoryPrices = await _db.Cars.AsNoTracking()
-            .Where(x => x.IsReferenceApproved && !x.IsDelete && x.FactoryPrice > 0 && factorySlugs.Contains(x.Slug))
-            .Select(x => new { x.Slug, x.FactoryPrice }).ToListAsync(ct);
-        var factoryBySlug = factoryPrices.GroupBy(x => x.Slug, StringComparer.Ordinal)
-            .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single().FactoryPrice, StringComparer.Ordinal);
+        // The successful refresh already has its exact factory prices. Do not query
+        // the database again after committing the reference transaction; a failure
+        // there would incorrectly report a committed scan as failed.
+        var factoryBySlug = refresh.FactoryPrices;
         FactoryMarketComparison FactoryComparison(ArchiveComparisonResult row) =>
             CompareFactoryMarket(row.Condition, row.ReferencePriceToman,
                 factoryBySlug.GetValueOrDefault(ReferenceSlug(row.Model, row.Trim,
@@ -365,7 +364,19 @@ public sealed partial class TelegramScanService
     }
 
     private sealed record RetainedCar(long CarId, bool HasPriceHistory, bool HasOrders, bool Active);
-    private sealed record ReferenceRefresh(int Deleted, int Inserted, List<RetainedCar> Retained, int Active);
+    private sealed record ReferenceRefresh(int Deleted, int Inserted, List<RetainedCar> Retained, int Active,
+        Dictionary<string, decimal> FactoryPrices);
+
+    private async Task<Dictionary<string, decimal>> ReadActiveFactoryPricesAsync(CancellationToken ct)
+    {
+        // Read-only diagnostics use exact archive slugs in memory rather than a
+        // provider-generated collection predicate with compatibility-specific SQL.
+        var prices = await _db.Cars.AsNoTracking()
+            .Where(x => x.IsReferenceApproved && !x.IsDelete && x.FactoryPrice > 0 && x.Slug.StartsWith("archive-"))
+            .Select(x => new { x.Slug, x.FactoryPrice }).ToListAsync(ct);
+        return prices.GroupBy(x => x.Slug, StringComparer.Ordinal)
+            .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single().FactoryPrice, StringComparer.Ordinal);
+    }
 
     private async Task<ReferenceRefresh> SaveReferenceCarsAsync(
         IReadOnlyList<ArchiveComparisonResult> approved, IReadOnlyDictionary<ArchiveComparisonResult, DisplayIdentity> displays, CancellationToken ct)
@@ -565,8 +576,12 @@ public sealed partial class TelegramScanService
                 throw new InvalidOperationException(
                     $"Reference refresh produced {activeCount} active cars for {approved.Count} approved SQL groups.");
 
+            // Capture the exact active database state before committing. This also
+            // preserves factory values written by defaults/triggers and skips any
+            // duplicate slugs rather than guessing which factory price is correct.
+            var factoryPrices = await ReadActiveFactoryPricesAsync(ct);
             await transaction.CommitAsync(ct);
-            return new ReferenceRefresh(removable.Count, newCars.Count, retained, activeCount);
+            return new ReferenceRefresh(removable.Count, newCars.Count, retained, activeCount, factoryPrices);
         }
         catch (Exception error)
         {

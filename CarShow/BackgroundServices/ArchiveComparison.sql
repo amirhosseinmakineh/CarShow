@@ -260,18 +260,25 @@ WHERE EXISTS (
 );
 
 -- Collapse adjacent repeated identity tokens, preserving order and distinct technical words.
+-- OPENJSON provides stable zero-based token positions on SQL Server 2017/2019 as
+-- well as 2022. STRING_SPLIT's ordinal argument is only available in 2022+.
+-- Escape before constructing the JSON array so quotes and backslashes remain data.
 UPDATE V SET Model = CASE WHEN M.Value = N'ریرا ری را' THEN N'ریرا' ELSE M.Value END, Trim = T.Value
 FROM #Validation V
 CROSS APPLY (
     SELECT STRING_AGG(CAST(Token AS nvarchar(max)), N' ') WITHIN GROUP (ORDER BY ordinal) AS Value
-    FROM (SELECT value AS Token, ordinal, LAG(value) OVER (ORDER BY ordinal) AS PreviousToken
-          FROM STRING_SPLIT(COALESCE(V.Model,N''), N' ', 1) WHERE value <> N'') S
+    FROM (SELECT J.value AS Token, CONVERT(int,J.[key]) AS ordinal,
+                 LAG(J.value) OVER (ORDER BY CONVERT(int,J.[key])) AS PreviousToken
+          FROM OPENJSON(N'["' + REPLACE(STRING_ESCAPE(COALESCE(V.Model,N''), 'json'), N' ', N'","') + N'"]') J
+          WHERE J.value <> N'') S
     WHERE PreviousToken IS NULL OR Token <> PreviousToken
 ) M
 CROSS APPLY (
     SELECT COALESCE(STRING_AGG(CAST(Token AS nvarchar(max)), N' ') WITHIN GROUP (ORDER BY ordinal), N'') AS Value
-    FROM (SELECT value AS Token, ordinal, LAG(value) OVER (ORDER BY ordinal) AS PreviousToken
-          FROM STRING_SPLIT(COALESCE(V.Trim,N''), N' ', 1) WHERE value <> N'') S
+    FROM (SELECT J.value AS Token, CONVERT(int,J.[key]) AS ordinal,
+                 LAG(J.value) OVER (ORDER BY CONVERT(int,J.[key])) AS PreviousToken
+          FROM OPENJSON(N'["' + REPLACE(STRING_ESCAPE(COALESCE(V.Trim,N''), 'json'), N' ', N'","') + N'"]') J
+          WHERE J.value <> N'') S
     WHERE PreviousToken IS NULL OR Token <> PreviousToken
 ) T
 WHERE M.Value IS NOT NULL;
@@ -559,7 +566,8 @@ PeerRanges AS
           AND NOT (X.AutomaticCount > 0 AND X.ManualCount > 0)
           AND (X.ReferenceCondition <> 'Used' OR X.MaxMileage IS NULL OR X.MaxMileage - X.MinMileage <= @MaxUsedMileageDifference)
           AND (F.ReferenceCondition <> 'Used' OR F.MinMileage IS NULL OR X.MinMileage IS NULL
-               OR (GREATEST(F.MaxMileage, X.MaxMileage) - LEAST(F.MinMileage, X.MinMileage) <= @MaxUsedMileageDifference))
+               OR ((CASE WHEN F.MaxMileage >= X.MaxMileage THEN F.MaxMileage ELSE X.MaxMileage END)
+                   - (CASE WHEN F.MinMileage <= X.MinMileage THEN F.MinMileage ELSE X.MinMileage END) <= @MaxUsedMileageDifference))
     ) P
 ),
 FinalResult AS
