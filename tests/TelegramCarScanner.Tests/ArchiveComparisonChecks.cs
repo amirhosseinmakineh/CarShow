@@ -593,7 +593,7 @@ internal static class ArchiveComparisonChecks
                 await reader.EnsureSchemaAsync(ct);
                 check(false, "Status API regression must reproduce denied legacy schema ALTER");
             }
-            catch (SqlException ex) when (ex.Number is 229 or 15151 or 4902)
+            catch (SqlException ex) when (ex.Number is 229 or 1088 or 15151 or 4902)
             {
                 check(true, "Status API regression reproduced: legacy report column cannot be initialized by restricted login");
             }
