@@ -63,8 +63,20 @@ public sealed class TelegramScanStatus
         return Convert.ToInt64(await command.ExecuteScalarAsync(ct));
     }
 
-    public async Task UpdateAsync(long id, string status, int completed, TelegramScanOutcome? result,
+    public Task UpdateAsync(long id, string status, int completed, TelegramScanOutcome? result,
         string? error, CancellationToken ct)
+        => WriteStatusAsync(id, status, completed, result, error, includeReport: true, ct);
+
+    // A report write can fail independently of the already committed comparison.
+    // Record the actual terminal outcome without touching the report column. Only
+    // update a still-Running job: a previous write may have committed even if its
+    // response was lost, and recovery must never overwrite that saved report.
+    internal Task UpdateTerminalSummaryAsync(long id, string status, TelegramScanOutcome? result,
+        string? error, CancellationToken ct)
+        => WriteStatusAsync(id, status, 0, result, error, includeReport: false, ct);
+
+    private async Task WriteStatusAsync(long id, string status, int completed, TelegramScanOutcome? result,
+        string? error, bool includeReport, CancellationToken ct)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(ct);
@@ -81,10 +93,10 @@ public sealed class TelegramScanStatus
                 ReferenceCount = @references,
                 SavedCars = @saved,
                 ChannelErrors = @errors,
-                Error = @error,
-                ResultsJson = @results
-            WHERE Id = @id;
-            """;
+                Error = @error
+            """ + (includeReport
+                ? ", ResultsJson = @results WHERE Id = @id;"
+                : " WHERE Id = @id AND Status = N'Running';");
         command.Parameters.AddWithValue("@id", id);
         command.Parameters.AddWithValue("@status", status);
         command.Parameters.AddWithValue("@total", result?.TotalChannels ?? 0);
@@ -96,7 +108,8 @@ public sealed class TelegramScanStatus
         command.Parameters.AddWithValue("@saved", result?.SavedCars ?? 0);
         command.Parameters.AddWithValue("@errors", JsonSerializer.Serialize(result?.ChannelErrors ?? new Dictionary<string, string>()));
         command.Parameters.Add("@error", SqlDbType.NVarChar, -1).Value = (object?)error ?? DBNull.Value;
-        command.Parameters.Add("@results", SqlDbType.NVarChar, -1).Value = result == null ? DBNull.Value : (object)JsonSerializer.Serialize(result.Value);
+        if (includeReport)
+            command.Parameters.Add("@results", SqlDbType.NVarChar, -1).Value = result == null ? DBNull.Value : (object)JsonSerializer.Serialize(result.Value);
         await command.ExecuteNonQueryAsync(ct);
     }
 
@@ -383,12 +396,15 @@ public sealed class TelegramScanBackgroundService : BackgroundService
         {
             await TelegramScanStatus.RecoverRunningJobsAsync(lockConnection, ct);
             jobId = await _status.StartAsync(lockConnection, ct);
+            _logger.LogInformation("Telegram scan {JobId} started. Beginning archive comparison.", jobId);
             await using var scope = _scopes.CreateAsyncScope();
             var service = scope.ServiceProvider.GetRequiredService<TelegramScanService>();
             var result = await RunWithDeadlineAsync(service.ScanAsync, ScanTimeout, ct);
             completedResult = result;
             var finalStatus = result.StatusCode == 200 ? "Completed"
                 : result.StatusCode == 207 ? "PartialSuccess" : "Failed";
+            _logger.LogInformation("Telegram scan {JobId} comparison returned {Status}; {References} reference cars. Persisting final report.",
+                jobId, finalStatus, result.ReferenceCount);
             await PersistTerminalAsync(jobId, finalStatus, result, null);
             _logger.LogInformation("Telegram scan {JobId}: {Status}, {SavedCars} reference cars saved.",
                 jobId, finalStatus, result.SavedCars);
@@ -428,7 +444,7 @@ public sealed class TelegramScanBackgroundService : BackgroundService
     {
         // The operation may have timed out or the host may be stopping. Persist its
         // final state independently, allowing a bounded retry for transient failures.
-        for (var attempt = 0; ; attempt++)
+        for (var attempt = 0; attempt < 2; attempt++)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try
@@ -439,6 +455,18 @@ public sealed class TelegramScanBackgroundService : BackgroundService
             catch (Exception ex) when (attempt == 0)
             {
                 _logger.LogWarning(ex, "Retrying terminal state {Status} for scan {JobId}.", state, jobId);
+            }
+            catch (Exception ex)
+            {
+                // Preserve the actual outcome, not a fictional orphan failure. This
+                // also preserves the original comparison exception if it failed.
+                _logger.LogError(ex, "Final report write failed for scan {JobId}; attempting terminal summary only.", jobId);
+                var detail = ex is SqlException sql ? $" (SQL {sql.Number})" : "";
+                var warning = $"Detailed scan report could not be saved{detail}. Only the recorded summary and previously persisted approved references are available.";
+                using var summaryDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await _status.UpdateTerminalSummaryAsync(jobId, state, result,
+                    string.IsNullOrWhiteSpace(error) ? warning : $"{error} {warning}", summaryDeadline.Token);
+                return;
             }
         }
     }
