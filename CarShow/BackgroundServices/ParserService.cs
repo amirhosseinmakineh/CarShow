@@ -25,7 +25,7 @@ namespace CarShow.BackgroundServices
             if (Regex.IsMatch(message, @"\bpinned\s+[«“]", RegexOptions.IgnoreCase)) return new ArchivePayload(0, message, vehicles);
             var lines = NormalizeArchiveEvidence(message).Replace("\r", "").Split('\n')
                 .Select(CleanLine).Where(x => x.Length > 0).ToList();
-            var knownModels = (catalogModels ?? Array.Empty<string>()).Concat(new[] { "هایما s8", "لوکانو l7", "لوکانو l8", "نیسان ترا", "مزدا 3", "تویوتا کمری" }).Distinct().ToArray();
+            var knownModels = (catalogModels ?? Array.Empty<string>()).Concat(new[] { "هایما s8", "لوکانو l7", "لوکانو l8", "نیسان ترا", "مزدا 3", "تویوتا کمری", "پژو 405" }).Distinct().ToArray();
             var starts = Enumerable.Range(0, lines.Count).Where(index => IsArchiveHeader(lines[index]) &&
                 !IsStandaloneArchiveTrimLine(lines[index]) &&
                 (IsCatalogVehicleHeader(lines[index], knownModels) || FindArchiveYear(lines[index], true) != null ||
@@ -56,8 +56,8 @@ namespace CarShow.BackgroundServices
                 var price = facts.SaleStatus == "Available" ? ExtractArchiveFullPrice(block) : null;
                 // Preserve incomplete candidates; comparison validates year and price.
                 var name = Regex.Split(header, @"(?:\s|^)(?:مدل|سال ساخت|سال تولید|تولید|قیمت|تحویل|پلاک|کارکرد|آمپر|امپر)(?:\s|$)")[0];
-                name = Regex.Replace(name, @"(?<![\p{L}\d])(?:13\d{2}|14\d{2}|20\d{2}|39\d|40\d)(?!\d)(?:\s*(?:برج|ب)\s*\d{1,2}|/\d{1,2})?", m =>
-                    FindArchiveYear(m.Value, false) == year ? " " : m.Value);
+                name = Regex.Replace(name, @"(?<![\p{L}\d])(?:13\d{2}|14\d{2}|19[89]\d|20\d{2}|39\d|40\d)(?!\d)(?:\s*(?:برج|ب)\s*\d{1,2}|/\d{1,2})?", m =>
+                    !Is405ModelNumber(name[..m.Index], m.Value) && FindArchiveYear(m.Value, false) == year ? " " : m.Value);
                 name = ExtractName(name);
                 // A compact listing can place gearbox/roof/engine on subsequent
                 // standalone lines (e.g. "۲۰۷\nفلز\nدنده"). Keep only
@@ -140,6 +140,9 @@ namespace CarShow.BackgroundServices
         internal static string ResolveArchiveTransmission(string evidence, string trim)
         {
             var inferred = ExtractArchiveFacts(trim).Transmission;
+            if (evidence == "Automatic" && inferred == "Manual" &&
+                !HasManualTransmission(NormalizeArchiveEvidence(trim).ToLowerInvariant(), true))
+                inferred = "Unknown";
             return evidence == "Unknown" ? "Unknown" :
                 inferred == "Unknown" || inferred == evidence ? evidence : "Unknown";
         }
@@ -162,7 +165,7 @@ namespace CarShow.BackgroundServices
         {
             // Remove slash-prefixed delivery months before CatalogNormalize
             // discards the slash and turns them into stray trim digits.
-            var normalized = Regex.Replace(NormalizeArchiveEvidence(value), @"(?<!\S)/\d{1,2}(?!\S)", " ");
+            var normalized = Regex.Replace(StripIdentityContact(NormalizeArchiveEvidence(value)), @"(?<!\S)/\d{1,2}(?!\S)", " ");
             var text = CatalogNormalize(normalized);
             text = Regex.Replace(text, @"^ایکس\s*33\s+x33(?=\s|$)", "ایکس 33");
             text = Regex.Replace(text, @"(?<!\S)اطلس\s+اس\s+s(?!\S)", "اطلس s");
@@ -189,13 +192,23 @@ namespace CarShow.BackgroundServices
             return Regex.IsMatch(clean, "^(?:" + token + ")(?:\\s+" + token + ")*$", RegexOptions.IgnoreCase);
         }
 
+        // A numbered gear/speed specification is not a second transmission type
+        // when the seller explicitly says automatic. Still retain genuinely manual
+        // labels (including "دنده دستی") as conflicting evidence.
+        private static bool HasManualTransmission(string text, bool automatic)
+        {
+            if (automatic)
+                text = Regex.Replace(text, @"(?<![\p{L}\d])\d{1,2}[^\S\r\n]*(?:سرعته|دنده(?![^\S\r\n]*(?:ای|دستی)))(?![\p{L}\d])", " ");
+            return Regex.IsMatch(text, @"(?<!\p{L})(?:دنده\s*ای|دنده\s*دستی|دنده|دستی|mt|[56]\s*سرعته)(?!\p{L})");
+        }
+
         internal static (string Transmission, string? Engine, string Condition, int? Mileage, string SaleStatus) ExtractArchiveFacts(string block)
         {
             var text = Regex.Replace(NormalizeArchiveEvidence(block), @"(?<!\d)(?:\+98|0098|0)9(?:[\s_-]*\d){9}(?!\d)", " ").Replace('ي', 'ی').Replace('ك', 'ک').Replace('\u200c', ' ').ToLowerInvariant();
             text = new string(text.Select(c => c >= '۰' && c <= '۹' ? (char)('0' + c - '۰') :
                 c >= '٠' && c <= '٩' ? (char)('0' + c - '٠') : c).ToArray());
             var automatic = Regex.IsMatch(text, @"(?<![\p{L}\d])(?:اتومات(?:یک)?|اتو|خودکار|cvt|dct|at)(?![\p{L}\d])");
-            var manual = Regex.IsMatch(text, @"(?<!\p{L})(?:دنده\s*ای|دنده\s*دستی|دنده|دستی|mt|[56]\s*سرعته)(?!\p{L})");
+            var manual = HasManualTransmission(text, automatic);
             var engines = ExtractArchiveEngines(text);
             var mileages = new HashSet<int>();
             const string number = @"(?<n>\d{1,6}(?:[/,٬.]\d{3})?)(?!\d)[^\S\r\n]*(?<k>هزار)?";
@@ -267,7 +280,7 @@ namespace CarShow.BackgroundServices
             var trim = CleanArchiveIdentity(explicitTrim);
             if (trim.Length == 0)
             {
-                var match = Regex.Match(model, @"(?<!\S)(?:اتوماتیک|اتومات|دنده ای|دنده|[56] سرعته|پانوراما|پانا|سقف|تیپ|توربو|اپشنال|پلاس|v[1-4]|gl|g|cvt|mt|at|ef7p?|tu[35]p?|xu7p?|دوال|دوگانه)(?!\S)");
+                var match = Regex.Match(model, @"(?<!\S)(?:اتوماتیک|اتومات|اتو|خودکار|دنده ای|دنده|[56] سرعته|پانوراما|پانا|سقف|تیپ|توربو|اپشنال|پلاس|v[1-4]|gl|g|cvt|mt|at|ef7p?|tu[35]p?|xu7p?|دوال|دوگانه)(?!\S)");
                 if (match.Success && match.Index > 0)
                 {
                     trim = model[match.Index..];
@@ -282,27 +295,35 @@ namespace CarShow.BackgroundServices
         {
             if (Regex.IsMatch(line, @"^(?:207|206|405|301)$")) return true;
             if (!Regex.IsMatch(line, @"^[\p{L}\d]") || !Regex.IsMatch(line, @"\p{L}")) return false;
-            if (Regex.IsMatch(line, @"^(?:موجودی|حواله|خریدارم|حریدارم|قیمت|مبلغ|مدل|سال|تولید|تحویل|پلاک|کارکرد|آمپر|امپر|برج|روز|با|بدون|فاقد|فول|مدارک|سند|گارانتی|تماس|شماره|آدرس|تبریک|تسلیت|سلام|خریدار|معاوضه|تومان|میلیون|میلیارد|سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$)")) return false;
+            if (Regex.IsMatch(line, @"^(?:موجودی|حواله|خریدارم|حریدارم|قیمت|مبلغ|مدل|سال|تولید|تحویل|پلاک|کارکرد|آمپر|امپر|برج|روز|با|بدون|فاقد|فول|مدارک|سند|گارانتی|تماس|شماره|آدرس|تبریک|تسلیت|سلام|خریدار|معاوضه|تومان|میلیون|میلیارد|رنگ|بدنه|داخل|کابین|صندلی|روکش|داشبورد|تودوزی|سفید|مشکی|خاکستری|طوسی|قرمز|آبی)(?:\s|$)")) return false;
             if (Regex.IsMatch(line, @"^\d+(?:[/.,]\d+)*\s*(?:تومان|تومن|میلیون|میلیارد|روز|برج|آمپر|کیلومتر|هزار|تا|عدد|ب\d)")) return false;
             return Regex.IsMatch(line, @"^(?:فروش\s+)?[\p{L}\d]+(?:[\s-]+[\p{L}\d]+){0,14}(?:\s*[/.,]\d+)?(?:\s|$)")
                 && !Regex.IsMatch(line, @"https?://|@|عضویت|کانال|تخفیف|مبارک|تسلیت");
         }
 
+        private static bool Is405ModelNumber(string before, string token) =>
+            token == "405" && Regex.IsMatch(before.Trim(), @"^(?:فروش(?:\s+|$))?(?:(?:پژو|peugeot)\s*)?$", RegexOptions.IgnoreCase);
+
         private static string? FindArchiveYear(string line, bool header)
         {
             var normalizedLine = NormalizeArchiveEvidence(line);
-            if (Regex.IsMatch(normalizedLine, @"^\s*پلاک\s+(?:13|14|20)\d{2}")) return null;
+            if (Regex.IsMatch(normalizedLine, @"^\s*پلاک\s+(?:13|14|19|20)\d{2}")) return null;
             var text = Regex.Split(normalizedLine, @"تحویل|پلاک|کارکرد|آمپر|امپر|قیمت|مبلغ|بیعانه|اقساط")[0];
             var years = new HashSet<string>();
-            foreach (Match match in Regex.Matches(text, @"(?<![\p{L}\d/.,-])(?:13\d{2}|14\d{2}|20\d{2}|39\d|40\d|[89]\d|0\d)(?!\d)(?=$|\s|[/.,]|روز|برج|فعال|ب\d)"))
+            foreach (Match match in Regex.Matches(text, @"(?<![\p{L}\d/.,-])(?:13\d{2}|14\d{2}|19[89]\d|20\d{2}|39\d|40\d|[89]\d|0\d)(?!\d)(?=$|\s|[/.,]|روز|برج|فعال|ب\d)"))
             {
                 var before = text[..match.Index].Trim();
                 var after = text[(match.Index + match.Length)..].Trim();
+                if (header && Is405ModelNumber(before, match.Value)) continue;
                 if (Regex.IsMatch(after, @"^(?:دو\s*لیتری|لیتر|سی\s*سی|cc|هیبرید\s*موتور)")) continue;
                 var labelled = Regex.IsMatch(before, @"(?:مدل|سال ساخت|سال تولید|تولید)\s*[:：]?$");
                 if (Regex.IsMatch(after, @"^(?:[/.,]\d{3,}|میلیون|میلیارد|تومان|تومن|هزار|کیلومتر|تا\b|یا\b|[-–]\s*\d)")) continue;
                 if (!header && before.Length > 0 && !labelled && !Regex.IsMatch(before, @"لیتری|لیتر|هیبرید")) continue;
                 if (header && !labelled && Regex.IsMatch(before, @"^(?:فروش\s+)?\p{L}+$") && match.Value.Length <= 3 && after.Length == 0) continue;
+                // A bare 19xx line is also a realistic asking price in millions.
+                // Outside the vehicle headline require an explicit year label or date qualifier.
+                if (match.Value.StartsWith("19", StringComparison.Ordinal) && match.Value.Length == 4 &&
+                    !header && !labelled && !Regex.IsMatch(after, @"^(?:روز|برج|/\d{1,2}(?!\d))")) continue;
                 if (match.Value.Length == 2 && !labelled) continue;
                 var raw = match.Value.StartsWith("39") ? "1" + match.Value : match.Value;
                 if (raw.Length == 2 && labelled && int.TryParse(raw, out var shortYear))
@@ -442,7 +463,7 @@ namespace CarShow.BackgroundServices
             var value = CatalogNormalize(raw).Trim();
             if (!Regex.IsMatch(value, @"^\d{2,4}$")) return null;
             if (!int.TryParse(value, out var year)) return null;
-            if (year >= 2000 && year <= 2099) return year.ToString(CultureInfo.InvariantCulture);
+            if (year >= 1980 && year <= 2099) return year.ToString(CultureInfo.InvariantCulture);
             if (year >= 1300 && year <= 1399) return (year + 621).ToString(CultureInfo.InvariantCulture);
             if (year >= 1400 && year <= 1499) return (year + 621).ToString(CultureInfo.InvariantCulture);
             if (year >= 400 && year <= 499) return (year + 1621).ToString(CultureInfo.InvariantCulture);
@@ -551,9 +572,18 @@ namespace CarShow.BackgroundServices
                 return candidates.Count == 1 ? candidates.Single() : null;
             }
 
+            // Keep the technical identity before a phone/contact suffix. The original
+            // advertisement remains available separately as evidence.
+            private static string StripIdentityContact(string value)
+            {
+                var phone = PhoneRegex.Match(value);
+                if (phone.Success) value = value[..phone.Index];
+                return Regex.Replace(value, @"(?:^|\s)(?:تماس|شماره تماس|شماره تلفن|خانم|آقای|اقای)(?:\s|[:：]|$).*$", "").Trim();
+            }
+
             private static string ExtractName(string header)
             {
-                var name = NormalizeText(header);
+                var name = StripIdentityContact(NormalizeText(header));
 
                 name = FullYearRegex.Replace(name, " ");
                 name = ShortYearRegex.Replace(name, " ");
@@ -739,3 +769,5 @@ namespace CarShow.BackgroundServices
         
     }
 }
+
+

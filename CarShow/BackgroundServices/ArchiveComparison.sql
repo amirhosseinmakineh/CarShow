@@ -2,6 +2,7 @@ SET NOCOUNT ON;
 DROP TABLE IF EXISTS #IdentityCandidates, #ObservedTrims, #CatalogIdentityTrims, #Eligible, #Validation,
     #CatalogModelAliases, #CatalogDisplayRows, #CatalogDisplayCompanies, #CatalogModelForms, #CatalogCompanyForms;
 DECLARE @ComparisonNow datetimeoffset = SYSUTCDATETIME();
+DECLARE @MaxUsedMileageDifference int = 10000;
 WITH Deduplicated AS
 (
     SELECT
@@ -133,7 +134,7 @@ Converted AS
         Model,
         Trim,
         CASE
-            WHEN TRY_CONVERT(INT, RawYear) BETWEEN 2000 AND 2099
+            WHEN TRY_CONVERT(INT, RawYear) BETWEEN 1980 AND 2099
                 THEN TRY_CONVERT(INT, RawYear)
             WHEN TRY_CONVERT(INT, RawYear) BETWEEN 1300 AND 1499
                 THEN TRY_CONVERT(INT, RawYear) + 621
@@ -157,7 +158,7 @@ Converted AS
                     ) / 1000.0
                 WHEN RawPrice COLLATE Latin1_General_100_BIN2
                     NOT LIKE '%[^0-9]%'
-                    AND LEN(RawPrice) BETWEEN 4 AND 5
+                    AND LEN(RawPrice) BETWEEN 3 AND 5
                     THEN TRY_CONVERT(DECIMAL(19,9), RawPrice) / 1000.0
                 WHEN RawPrice COLLATE Latin1_General_100_BIN2
                     NOT LIKE '%[^0-9]%'
@@ -185,17 +186,50 @@ CROSS APPLY
         WHEN C.PriceBillion IS NULL OR C.PriceBillion <= 0 THEN 0
         WHEN EXISTS (
             SELECT 1 FROM STRING_SPLIT(REPLACE(E.EvidenceText,NCHAR(13),N''),NCHAR(10)) L
-            CROSS APPLY (SELECT TRIM(CASE WHEN CHARINDEX(N'قیمت', L.value)>0
-                THEN SUBSTRING(L.value,CHARINDEX(N'قیمت',L.value)+4,LEN(L.value))
-                ELSE L.value END) AS AmountLine) A
+            -- Strip only reviewed presentation markers and known price/delivery prefixes.
+            -- We still require equality of the complete price token, not a substring.
+            CROSS APPLY (SELECT TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                L.value COLLATE Latin1_General_100_BIN2, N'🔥', N''), N'💵', N''), N'💰', N''), N'✅', N''), N'🚨', N''), N'📞', N''), N'☎', N''), NCHAR(65039), N''), NCHAR(9), N' ')) AS LineText) S
+            CROSS APPLY (SELECT CASE WHEN CHARINDEX(N'قیمت', S.LineText)>0 AND S.LineText NOT LIKE N'%خوش قیمت%'
+                THEN CHARINDEX(N'قیمت', S.LineText) + 4
+                WHEN S.LineText LIKE N'مبلغ %' OR S.LineText LIKE N'مبلغ:%' THEN 5
+                WHEN S.LineText LIKE N'نرخ %' OR S.LineText LIKE N'نرخ:%' THEN 4
+                ELSE 0 END AS LabelEnd) Q
+            CROSS APPLY (SELECT TRIM(CASE WHEN Q.LabelEnd > 0
+                THEN SUBSTRING(S.LineText,Q.LabelEnd,LEN(S.LineText))
+                WHEN S.LineText LIKE N'قابل تحویل %' THEN SUBSTRING(S.LineText,LEN(N'قابل تحویل ')+1,LEN(S.LineText))
+                WHEN S.LineText LIKE N'تحویل فوری %' THEN SUBSTRING(S.LineText,LEN(N'تحویل فوری ')+1,LEN(S.LineText))
+                ELSE S.LineText END) AS AmountLine) A
             CROSS APPLY (SELECT TRIM(REPLACE(REPLACE(A.AmountLine,N':',N''),N'：',N'')) AS AmountText) B
+            CROSS APPLY (SELECT CASE WHEN B.AmountText LIKE N'%تومان' THEN N'Toman'
+                WHEN B.AmountText LIKE N'%تومن' THEN N'Toman'
+                WHEN B.AmountText LIKE N'%میلیون' THEN N'Million'
+                WHEN B.AmountText LIKE N'%میلیارد' THEN N'Billion' ELSE N'None' END AS EvidenceUnit,
+                TRIM(REPLACE(REPLACE(REPLACE(REPLACE(B.AmountText, N'تومان',N''), N'تومن',N''), N'میلیارد',N''), N'میلیون',N'')) AS NumericText) U
             CROSS APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-                B.AmountText,N'/',N''),N'.',N''),N',',N''),N'٬',N''),N'٫',N''),N' ',N''),NCHAR(8204),N'') AS Compact) P
-            WHERE (P.Compact = REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-                    C.RawPrice,N'/',N''),N'.',N''),N',',N''),N'٬',N''),N'٫',N''),N' ',N''),NCHAR(8204),N'')
-                OR (C.PriceBillion * 1000 = FLOOR(C.PriceBillion * 1000)
-                    AND P.Compact = CONVERT(NVARCHAR(30),TRY_CONVERT(BIGINT,C.PriceBillion * 1000))))
-            AND (CHARINDEX(N'قیمت',L.value)>0 OR B.AmountText <> C.RawYear)
+                B.AmountText,N'/',N''),N'.',N''),N',',N''),N'٬',N''),N'٫',N''),N' ',N''),NCHAR(8204),N'') AS Compact,
+                REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                U.NumericText,N'/',N''),N'.',N''),N',',N''),N'٬',N''),N'٫',N''),N' ',N''),NCHAR(8204),N'') AS NumericCompact) P
+            WHERE TRIM(L.value) COLLATE Latin1_General_100_BIN2 NOT LIKE N'📞%' AND TRIM(L.value) COLLATE Latin1_General_100_BIN2 NOT LIKE N'☎%'
+                AND P.NumericCompact <> N'' AND P.NumericCompact COLLATE Latin1_General_100_BIN2 NOT LIKE N'%[^0-9]%'
+                AND (
+                    (U.EvidenceUnit IN (N'None',N'Million',N'Toman') AND C.PriceBillion * 1000 = FLOOR(C.PriceBillion * 1000)
+                      AND P.NumericCompact = CONVERT(NVARCHAR(30),TRY_CONVERT(BIGINT,C.PriceBillion * 1000))
+                      AND (LEN(P.NumericCompact) >= 4 OR Q.LabelEnd > 0 OR U.EvidenceUnit <> N'None')
+                      AND (U.NumericText = P.NumericCompact OR
+                           (U.EvidenceUnit = N'None' AND TRY_CONVERT(DECIMAL(19,9),REPLACE(REPLACE(REPLACE(REPLACE(U.NumericText,N'/',N'.'),N',',N'.'),N'٬',N'.'),N'٫',N'.')) = C.PriceBillion)))
+                    OR (U.EvidenceUnit = N'None' AND LEN(P.NumericCompact) BETWEEN 6 AND 8
+                      AND C.PriceBillion * 1000000 = FLOOR(C.PriceBillion * 1000000)
+                      AND P.NumericCompact = CONVERT(NVARCHAR(30),TRY_CONVERT(BIGINT,C.PriceBillion * 1000000)))
+                    OR (U.EvidenceUnit IN (N'None',N'Toman') AND (Q.LabelEnd > 0 OR U.EvidenceUnit = N'Toman')
+                      AND C.PriceBillion * 1000000000 = FLOOR(C.PriceBillion * 1000000000)
+                      AND P.NumericCompact = CONVERT(NVARCHAR(30),TRY_CONVERT(BIGINT,C.PriceBillion * 1000000000)))
+                    OR (U.EvidenceUnit IN (N'Billion',N'Toman')
+                      AND TRY_CONVERT(DECIMAL(19,9),REPLACE(REPLACE(REPLACE(U.NumericText,N'/',N'.'),N',',N'.'),N'٫',N'.')) = C.PriceBillion)
+                )
+            AND (Q.LabelEnd > 0 OR U.EvidenceUnit <> N'None' OR
+                (B.AmountText <> COALESCE(C.RawYear,N'') AND B.AmountText <> COALESCE(CONVERT(NVARCHAR(10),C.Year),N'')
+                 AND B.AmountText <> COALESCE(CONVERT(NVARCHAR(10),C.Year - 621),N'')))
         ) THEN 0 ELSE 1 END AS bit) AS PriceEvidenceMissing
 ) Proof
 CROSS APPLY (SELECT
@@ -215,6 +249,15 @@ FROM #Validation V
 CROSS APPLY (SELECT
     TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + COALESCE(V.Model, N'') + N' ', N' سفید صدفی ', N' '), N' نوک مدادی ', N' '), N' نقره ای ', N' '), N' نقره‌ای ', N' '), N' قهوه ای ', N' '), N' قهوه‌ای ', N' '), N' سرمه ای ', N' '), N' سرمه‌ای ', N' '), N' سفید ', N' '), N' مشکی ', N' '), N' سیاه ', N' '), N' طوسی ', N' '), N' خاکستری ', N' '), N' بادمجانی ', N' '), N' قرمز ', N' '), N' زرشکی ', N' '), N' آبی ', N' '), N' سبز ', N' '), N' زرد ', N' '), N' طلایی ', N' '), N' کرم ', N' '), N' نارنجی ', N' '), N' بنفش ', N' '), N' صدفی ', N' '), N' دلفینی ', N' '), N' رنگ ', N' '), N' بدنه ', N' '), N'  ', N' '), N'  ', N' ')) AS Model,
     TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + COALESCE(V.Trim, N'') + N' ', N' سفید صدفی ', N' '), N' نوک مدادی ', N' '), N' نقره ای ', N' '), N' نقره‌ای ', N' '), N' قهوه ای ', N' '), N' قهوه‌ای ', N' '), N' سرمه ای ', N' '), N' سرمه‌ای ', N' '), N' سفید ', N' '), N' مشکی ', N' '), N' سیاه ', N' '), N' طوسی ', N' '), N' خاکستری ', N' '), N' بادمجانی ', N' '), N' قرمز ', N' '), N' زرشکی ', N' '), N' آبی ', N' '), N' سبز ', N' '), N' زرد ', N' '), N' طلایی ', N' '), N' کرم ', N' '), N' نارنجی ', N' '), N' بنفش ', N' '), N' صدفی ', N' '), N' دلفینی ', N' '), N' رنگ ', N' '), N' بدنه ', N' '), N'  ', N' '), N'  ', N' ')) AS Trim) Paintless;
+
+-- Historical parser versions could retain contact numbers in the identity.
+-- Never publish a contact-bearing legacy model/trim; re-archiving will rebuild it.
+UPDATE V SET InvalidIdentity = 1
+FROM #Validation V
+WHERE EXISTS (
+    SELECT 1 FROM STRING_SPLIT(CONCAT(V.Model, N' ', V.Trim), N' ') T
+    WHERE LEN(T.value) >= 10 AND T.value COLLATE Latin1_General_100_BIN2 NOT LIKE N'%[^0-9]%'
+);
 
 -- Collapse adjacent repeated identity tokens, preserving order and distinct technical words.
 UPDATE V SET Model = CASE WHEN M.Value = N'ریرا ری را' THEN N'ریرا' ELSE M.Value END, Trim = T.Value
@@ -256,9 +299,14 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
         WHEN Transmission = 'Automatic'
             AND (LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%اتومات%'
                  OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%cvt%'
-                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%dct%')
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%dct%'
+                 OR Evidence.TextValue LIKE N'% اتو %'
+                 OR Evidence.TextValue LIKE N'% خودکار %'
+                 OR Evidence.TextValue LIKE N'% at %')
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتومات%'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% خودکار %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% at %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دنده%'
@@ -274,6 +322,8 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% mt %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتومات%'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% خودکار %'
+            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% at %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
             THEN CONCAT(Trim, N' دنده')
@@ -467,6 +517,7 @@ PriceStatistics AS
         ReferenceCondition,
         MIN(ConfirmedMileage) AS MinMileage,
         MAX(ConfirmedMileage) AS MaxMileage,
+        COUNT(ConfirmedMileage) AS KnownMileageCount,
         MAX(TotalCount) AS TotalCount,
         COUNT(DISTINCT NULLIF(TRIM(ChannelUsername), N'')) AS IndependentSourceCount,
         SUM(CASE WHEN Transmission = 'Automatic' THEN 1 ELSE 0 END) AS AutomaticCount,
@@ -505,12 +556,18 @@ PeerRanges AS
         WHERE X.Model = F.Model AND X.Year = F.Year AND X.Trim <> F.Trim
           AND X.ReferenceCondition = F.ReferenceCondition
           AND X.MaxPrice < X.MinPrice * 1.015
+          AND NOT (X.AutomaticCount > 0 AND X.ManualCount > 0)
+          AND (X.ReferenceCondition <> 'Used' OR X.MaxMileage IS NULL OR X.MaxMileage - X.MinMileage <= @MaxUsedMileageDifference)
+          AND (F.ReferenceCondition <> 'Used' OR F.MinMileage IS NULL OR X.MinMileage IS NULL
+               OR (GREATEST(F.MaxMileage, X.MaxMileage) - LEAST(F.MinMileage, X.MinMileage) <= @MaxUsedMileageDifference))
     ) P
 ),
 FinalResult AS
 (
     SELECT *,
-        CASE WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded'
+        CASE WHEN AutomaticCount > 0 AND ManualCount > 0 THEN 'TransmissionConflict'
+             WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded'
+             WHEN ReferenceCondition = 'Used' AND MaxMileage - MinMileage > @MaxUsedMileageDifference THEN 'MileageSpreadExceeded'
              WHEN TotalCount = 1 AND PeerGroupCount >= 2
               AND (AveragePrice >= PeerMaxPrice * 2 OR AveragePrice * 2 <= PeerMinPrice)
                  THEN 'SuspiciousSingleSample'
@@ -547,7 +604,7 @@ SELECT
     F.Year,
     F.Year - 621 AS PersianYear,
     F.ReferenceCondition AS Condition,
-    F.MinMileage, F.MaxMileage,
+    F.MinMileage, F.MaxMileage, F.KnownMileageCount,
     F.TotalCount,
     F.TotalCount AS ValidCount,
     0 AS RemovedCount,
@@ -710,3 +767,5 @@ OUTER APPLY
 ORDER BY F.TotalCount DESC, F.CleanModel, F.Trim, F.Year DESC, F.ReferenceCondition;
 
 SELECT Id AS ArchiveId, ChannelUsername, TelegramMessageId, VehicleIndex, Model, Trim, RawYear, Year, RawPrice, PriceBillion, Condition, Mileage, SaleStatus, Transmission, Reason, NotAvailable, IsUsed, ConditionUnconfirmed, InvalidIdentity, InvalidPrice, PriceEvidenceMissing, InvalidYear, IsDuplicate FROM #Validation ORDER BY Id, VehicleIndex;
+
+

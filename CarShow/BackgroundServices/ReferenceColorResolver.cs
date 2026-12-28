@@ -22,8 +22,17 @@ internal static class ReferenceColorResolver
         @"(?:^|\s)(?:رنگ\s*(?:بدنه|خودرو|ماشین)?|بدنه)\s*[:：\-]?\s*(?<color>" + ColorPattern + @")(?![\p{L}\p{N}])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    // A qualified body label can appear after a cabin description on the same line.
+    private static readonly Regex QualifiedBody = new(
+        @"(?:^|\s)(?:رنگ\s*(?:بدنه|خودرو|ماشین)|بدنه)\s*[:：\-]?\s*(?<color>" + ColorPattern + @")(?![\p{L}\p{N}])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex InteriorPaint = new(
+        @"(?<![\p{L}\p{N}])(?:رنگ\s*)?(?:داخل|داخلی|کابین|صندلی(?:\s*ها)?|روکش|داشبورد|تودوزی|سقف)\s*(?:رنگ\s*)?[:：\-]?\s*(?:" + ColorPattern + @")(?![\p{L}\p{N}])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     private static readonly Regex Interior = new(
-        @"(?:رنگ\s*)?(?:داخل|داخلی|کابین|صندلی|صندلیها|صندلی‌ها|روکش|داشبورد|تودوزی|سقف)\b",
+        @"(?<![\p{L}\p{N}])(?:رنگ\s*)?(?:داخل|داخلی|کابین|صندلی|صندلیها|صندلی‌ها|روکش|داشبورد|تودوزی|سقف(?=\s*(?:رنگ\s*)?[:：\-]?\s*(?:" + ColorPattern + @")(?![\p{L}\p{N}])))\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal sealed record ColorResult(string Color, string Source, string[] AvailableColors);
@@ -31,7 +40,7 @@ internal static class ReferenceColorResolver
     internal static string StripIdentityColor(string identity)
     {
         if (string.IsNullOrWhiteSpace(identity)) return identity;
-        var normalized = Normalize(identity);
+        var normalized = InteriorPaint.Replace(Normalize(identity), " ");
         normalized = ColorToken.Replace(normalized, " ");
         normalized = Regex.Replace(normalized, @"(?<!\S)(?:رنگ|بدنه)(?!\S)", " ");
         return Regex.Replace(normalized, @"\s+", " ").Trim();
@@ -67,22 +76,34 @@ internal static class ReferenceColorResolver
             for (var index = 0; index < lines.Length; index++)
             {
                 var line = Normalize(lines[index]).Trim();
-                if (line.Length == 0 || line.Contains("بدون رنگ", StringComparison.Ordinal) ||
-                    line.Contains("بی رنگ", StringComparison.Ordinal) || Interior.IsMatch(line))
-                    continue;
+                if (line.Length == 0) continue;
 
-                var explicitMatch = ExplicitBody.Match(line);
+                // Body labels are authoritative even after the interior marker.
+                var qualified = QualifiedBody.Matches(line);
+                if (qualified.Count > 0)
+                {
+                    foreach (Match match in qualified)
+                        colors.Add(NormalizeColor(match.Groups["color"].Value));
+                    continue;
+                }
+
+                // Only the part preceding an interior/roof description can
+                // contain implicit body paint; interior-only lines default to white.
+                var interior = Interior.Match(line);
+                var body = interior.Success ? line[..interior.Index].Trim() : line;
+                if (body.Length == 0) continue;
+                body = Regex.Replace(body, @"(?:بدون|بی)\s*رنگ(?!\p{L})", "").Trim();
+
+                var explicitMatch = ExplicitBody.Match(body);
                 if (explicitMatch.Success)
                 {
                     colors.Add(NormalizeColor(explicitMatch.Groups["color"].Value));
                     continue;
                 }
 
-                // Advert headlines and standalone color labels belong to this particular vehicle.
-                // Arbitrary commentary and price lines must not determine its paint.
-                if (index == 0 || Regex.IsMatch(line, @"^(?:رنگ\s*[:：\-]?\s*)?(?:" + ColorPattern + @")\s*$"))
+                if (index == 0 || Regex.IsMatch(body, @"^(?:رنگ\s*[:：\-]?\s*)?(?:" + ColorPattern + @")\s*$"))
                 {
-                    foreach (Match match in ColorToken.Matches(line))
+                    foreach (Match match in ColorToken.Matches(body))
                         colors.Add(NormalizeColor(match.Groups["color"].Value));
                 }
             }
@@ -111,3 +132,4 @@ internal static class ReferenceColorResolver
         };
     }
 }
+
