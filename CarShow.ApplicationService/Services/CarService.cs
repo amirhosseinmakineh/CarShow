@@ -218,6 +218,12 @@ namespace CarShow.ApplicationService.Services
                     var effectiveCompanyId = saipaCompanyId.HasValue && IsSainaModel(car.Name, modelName, catalogModelName)
                         ? saipaCompanyId.Value : car.CompanyId.Value;
                     var effectiveCompanyName = companies[effectiveCompanyId];
+                    // Exclude Nissan from the public catalog only, before counting/paging.
+                    // Archive comparisons and the stored approved references are untouched.
+                    var identityModel = root.TryGetProperty("IdentityModel", out var identityNode) && identityNode.ValueKind == JsonValueKind.String
+                        ? identityNode.GetString() : null;
+                    if (IsExcludedNissan(effectiveCompanyName, car.Name, modelName, catalogModelName, identityModel))
+                        continue;
                     var effectiveDomestic = IsDomesticBrand(effectiveCompanyName);
                     if ((companyId.HasValue && effectiveCompanyId != companyId.Value)
                         || (domestic.HasValue && effectiveDomestic != domestic.Value)
@@ -396,6 +402,37 @@ namespace CarShow.ApplicationService.Services
                     .Replace('ي', 'ی').Replace('ى', 'ی').Replace('ك', 'ک'), @"[\s\u200c\u200d-]+", " ").Trim(),
                 @"^(?:(?:سایپا|saipa|پارس\s*خودرو|pars\s*khodro)\s*)?(?:ساینا|saina)(?:\s|$)",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant));
+
+        // Public visibility rule: all Nissan vehicles (including Zamyad's Nissan pickups).
+        // Match brand/model identities, not arbitrary notes such as "معاوضه با نیسان".
+        private static bool IsExcludedNissan(string? company, params string?[] models)
+        {
+            static string NormalizeLabel(string? value) =>
+                System.Text.RegularExpressions.Regex.Replace((value ?? "").Normalize(System.Text.NormalizationForm.FormKC)
+                    .Replace('ي', 'ی').Replace('ى', 'ی').Replace('ك', 'ک'), @"[\s\u200c\u200d-]+", " ").Trim();
+            const System.Text.RegularExpressions.RegexOptions options =
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant;
+
+            // Brand may be entered in Persian/English or with a company prefix.
+            if (System.Text.RegularExpressions.Regex.IsMatch(NormalizeLabel(company),
+                @"^(?:(?:شرکت|company)\s+)?(?:نیسان|nissan)", options))
+                return true;
+
+            foreach (var value in models)
+            {
+                var name = NormalizeLabel(value);
+                if (System.Text.RegularExpressions.Regex.IsMatch(name,
+                    @"^(?:(?:زامیاد|zamyad|سایپا|saipa|پارس\s*خودرو|pars\s*khodro|وانت|پیکاپ|pickup|پیک\s*آپ)\s*)*(?:نیسان|nissan)", options))
+                    return true;
+
+                // Some imported Nissans have no brand in their public model name.
+                // Keep generic pickup/other brands and unrelated mentions intact.
+                if (System.Text.RegularExpressions.Regex.IsMatch(name,
+                    @"^(?:[اآ]لتیما|altima|ماکسیما|maxima|پاترول|patrol|مورانو|murano|جوک|juke|قشقایی|qashqai|ایکس\s*تریل|اکس\s*تریل|x\s*trail|سانی|sunny|سنترا|sentra|سیلفی|sylphy|تییدا|tiida|تیانا|تینا|teana|ariya|کیکس|kicks|ناوارا|navara|پث\s*فایندر|pathfinder|روگ|rogue|فرانتیر|frontier|leaf)(?=\s|$|[,،()])", options))
+                    return true;
+            }
+            return false;
+        }
 
         public async Task<object> GetReferenceFamilies(bool domestic)
         {
@@ -660,6 +697,10 @@ namespace CarShow.ApplicationService.Services
                     result.CompanyName = companies[saipaId];
                 }
             }
+
+            if (IsExcludedNissan(result.CompanyName, result.Name, result.carModeName,
+                ReadReferenceField(car.Description, "ModelName"), ReadReferenceField(car.Description, "IdentityModel")))
+                return Result<CarDto>.Failure("اتومبیلی یافت نشد");
 
             if (string.IsNullOrWhiteSpace(result.ImageName))
             {
