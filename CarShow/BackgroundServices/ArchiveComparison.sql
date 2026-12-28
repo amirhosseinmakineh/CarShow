@@ -1,8 +1,6 @@
 SET NOCOUNT ON;
 DROP TABLE IF EXISTS #IdentityCandidates, #ObservedTrims, #CatalogIdentityTrims, #Eligible, #Validation,
     #CatalogModelAliases, #CatalogDisplayRows, #CatalogDisplayCompanies, #CatalogModelForms, #CatalogCompanyForms;
-DECLARE @ComparisonNow datetimeoffset = SYSUTCDATETIME();
-DECLARE @MaxUsedMileageDifference int = 10000;
 WITH Deduplicated AS
 (
     SELECT
@@ -15,8 +13,6 @@ WITH Deduplicated AS
         ) AS RowNum
     FROM dbo.TelegramRawArchiveSnapshots
     WHERE ISJSON(Metadata) = 1
-      AND PublishedAt >= DATEADD(hour, -24, @ComparisonNow)
-      AND PublishedAt <= @ComparisonNow
 ),
 Archive AS
 (
@@ -29,7 +25,6 @@ Archive AS
         V.Price,
         V.IsSale,
         M.OriginalText,
-        (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) AS VehicleCount,
         CASE WHEN N' ' + REPLACE(REPLACE(CONCAT(V.Model, N' ', V.Trim), NCHAR(8204), N' '), N'ي', N'ی') + N' ' NOT LIKE N'% حواله %'
       AND NOT ( (SELECT COUNT(*) FROM OPENJSON(A.Metadata, '$.Vehicles')) = 1
           AND ISNULL(M.OriginalText, N'') LIKE N'%حواله%') THEN 0 ELSE 1 END AS LegacyNonFullSale,
@@ -65,7 +60,7 @@ Archive AS
 Normalized AS
 (
     SELECT
-        Id, ChannelUsername, TelegramMessageId, VehicleIndex, Condition, Mileage, SaleStatus, Transmission, BlockEvidence, OriginalText, VehicleCount, IsSale, LegacyNonFullSale, LegacyUsed,
+        Id, ChannelUsername, TelegramMessageId, VehicleIndex, Condition, Mileage, SaleStatus, Transmission, BlockEvidence, OriginalText, IsSale, LegacyNonFullSale, LegacyUsed,
         CASE
             WHEN LEN(N.ModelName) % 2 = 1
                 AND LEFT(N.ModelName, LEN(N.ModelName) / 2) = RIGHT(N.ModelName, LEN(N.ModelName) / 2)
@@ -130,11 +125,11 @@ PriceParts AS
 Converted AS
 (
     SELECT
-        Id, ChannelUsername, TelegramMessageId, VehicleIndex, Condition, Mileage, SaleStatus, Transmission, BlockEvidence, OriginalText, VehicleCount, IsSale, LegacyNonFullSale, LegacyUsed, RawYear, RawPrice,
+        Id, ChannelUsername, TelegramMessageId, VehicleIndex, Condition, Mileage, SaleStatus, Transmission, BlockEvidence, OriginalText, IsSale, LegacyNonFullSale, LegacyUsed, RawYear, RawPrice,
         Model,
         Trim,
         CASE
-            WHEN TRY_CONVERT(INT, RawYear) BETWEEN 1980 AND 2099
+            WHEN TRY_CONVERT(INT, RawYear) BETWEEN 2000 AND 2099
                 THEN TRY_CONVERT(INT, RawYear)
             WHEN TRY_CONVERT(INT, RawYear) BETWEEN 1300 AND 1499
                 THEN TRY_CONVERT(INT, RawYear) + 621
@@ -158,7 +153,7 @@ Converted AS
                     ) / 1000.0
                 WHEN RawPrice COLLATE Latin1_General_100_BIN2
                     NOT LIKE '%[^0-9]%'
-                    AND LEN(RawPrice) BETWEEN 3 AND 5
+                    AND LEN(RawPrice) BETWEEN 4 AND 5
                     THEN TRY_CONVERT(DECIMAL(19,9), RawPrice) / 1000.0
                 WHEN RawPrice COLLATE Latin1_General_100_BIN2
                     NOT LIKE '%[^0-9]%'
@@ -176,116 +171,39 @@ INTO #Validation
 FROM Converted C
 CROSS APPLY
 (
-    SELECT TRANSLATE(REPLACE(COALESCE(NULLIF(TRIM(C.BlockEvidence),N''),
-        CASE WHEN C.VehicleCount = 1 THEN C.OriginalText END, N''), N'\n', NCHAR(10)),
+    SELECT TRANSLATE(COALESCE(NULLIF(C.BlockEvidence,N''), C.OriginalText, N''),
         N'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', N'01234567890123456789') AS EvidenceText
 ) E
 CROSS APPLY
 (
+    SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+        E.EvidenceText, N'/', N''), N'.', N''), N',', N''),
+        N'٬', N''), N'٫', N''), N' ', N''), NCHAR(8204), N'') AS EvidenceCompact
+) P
+CROSS APPLY
+(
     SELECT CAST(CASE
         WHEN C.PriceBillion IS NULL OR C.PriceBillion <= 0 THEN 0
-        WHEN EXISTS (
-            SELECT 1 FROM STRING_SPLIT(REPLACE(E.EvidenceText,NCHAR(13),N''),NCHAR(10)) L
-            -- Strip only reviewed presentation markers and known price/delivery prefixes.
-            -- We still require equality of the complete price token, not a substring.
-            CROSS APPLY (SELECT TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-                L.value COLLATE Latin1_General_100_BIN2, N'🔥', N''), N'💵', N''), N'💰', N''), N'✅', N''), N'🚨', N''), N'📞', N''), N'☎', N''), NCHAR(65039), N''), NCHAR(9), N' ')) AS LineText) S
-            CROSS APPLY (SELECT CASE WHEN CHARINDEX(N'قیمت', S.LineText)>0 AND S.LineText NOT LIKE N'%خوش قیمت%'
-                THEN CHARINDEX(N'قیمت', S.LineText) + 4
-                WHEN S.LineText LIKE N'مبلغ %' OR S.LineText LIKE N'مبلغ:%' THEN 5
-                WHEN S.LineText LIKE N'نرخ %' OR S.LineText LIKE N'نرخ:%' THEN 4
-                ELSE 0 END AS LabelEnd) Q
-            CROSS APPLY (SELECT TRIM(CASE WHEN Q.LabelEnd > 0
-                THEN SUBSTRING(S.LineText,Q.LabelEnd,LEN(S.LineText))
-                WHEN S.LineText LIKE N'قابل تحویل %' THEN SUBSTRING(S.LineText,LEN(N'قابل تحویل ')+1,LEN(S.LineText))
-                WHEN S.LineText LIKE N'تحویل فوری %' THEN SUBSTRING(S.LineText,LEN(N'تحویل فوری ')+1,LEN(S.LineText))
-                ELSE S.LineText END) AS AmountLine) A
-            CROSS APPLY (SELECT TRIM(REPLACE(REPLACE(A.AmountLine,N':',N''),N'：',N'')) AS AmountText) B
-            CROSS APPLY (SELECT CASE WHEN B.AmountText LIKE N'%تومان' THEN N'Toman'
-                WHEN B.AmountText LIKE N'%تومن' THEN N'Toman'
-                WHEN B.AmountText LIKE N'%میلیون' THEN N'Million'
-                WHEN B.AmountText LIKE N'%میلیارد' THEN N'Billion' ELSE N'None' END AS EvidenceUnit,
-                TRIM(REPLACE(REPLACE(REPLACE(REPLACE(B.AmountText, N'تومان',N''), N'تومن',N''), N'میلیارد',N''), N'میلیون',N'')) AS NumericText) U
-            CROSS APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-                B.AmountText,N'/',N''),N'.',N''),N',',N''),N'٬',N''),N'٫',N''),N' ',N''),NCHAR(8204),N'') AS Compact,
-                REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-                U.NumericText,N'/',N''),N'.',N''),N',',N''),N'٬',N''),N'٫',N''),N' ',N''),NCHAR(8204),N'') AS NumericCompact) P
-            WHERE TRIM(L.value) COLLATE Latin1_General_100_BIN2 NOT LIKE N'📞%' AND TRIM(L.value) COLLATE Latin1_General_100_BIN2 NOT LIKE N'☎%'
-                AND P.NumericCompact <> N'' AND P.NumericCompact COLLATE Latin1_General_100_BIN2 NOT LIKE N'%[^0-9]%'
-                AND (
-                    (U.EvidenceUnit IN (N'None',N'Million',N'Toman') AND C.PriceBillion * 1000 = FLOOR(C.PriceBillion * 1000)
-                      AND P.NumericCompact = CONVERT(NVARCHAR(30),TRY_CONVERT(BIGINT,C.PriceBillion * 1000))
-                      AND (LEN(P.NumericCompact) >= 4 OR Q.LabelEnd > 0 OR U.EvidenceUnit <> N'None')
-                      AND (U.NumericText = P.NumericCompact OR
-                           (U.EvidenceUnit = N'None' AND TRY_CONVERT(DECIMAL(19,9),REPLACE(REPLACE(REPLACE(REPLACE(U.NumericText,N'/',N'.'),N',',N'.'),N'٬',N'.'),N'٫',N'.')) = C.PriceBillion)))
-                    OR (U.EvidenceUnit = N'None' AND LEN(P.NumericCompact) BETWEEN 6 AND 8
-                      AND C.PriceBillion * 1000000 = FLOOR(C.PriceBillion * 1000000)
-                      AND P.NumericCompact = CONVERT(NVARCHAR(30),TRY_CONVERT(BIGINT,C.PriceBillion * 1000000)))
-                    OR (U.EvidenceUnit IN (N'None',N'Toman') AND (Q.LabelEnd > 0 OR U.EvidenceUnit = N'Toman')
-                      AND C.PriceBillion * 1000000000 = FLOOR(C.PriceBillion * 1000000000)
-                      AND P.NumericCompact = CONVERT(NVARCHAR(30),TRY_CONVERT(BIGINT,C.PriceBillion * 1000000000)))
-                    OR (U.EvidenceUnit IN (N'Billion',N'Toman')
-                      AND TRY_CONVERT(DECIMAL(19,9),REPLACE(REPLACE(REPLACE(U.NumericText,N'/',N'.'),N',',N'.'),N'٫',N'.')) = C.PriceBillion)
-                )
-            AND (Q.LabelEnd > 0 OR U.EvidenceUnit <> N'None' OR
-                (B.AmountText <> COALESCE(C.RawYear,N'') AND B.AmountText <> COALESCE(CONVERT(NVARCHAR(10),C.Year),N'')
-                 AND B.AmountText <> COALESCE(CONVERT(NVARCHAR(10),C.Year - 621),N'')))
-        ) THEN 0 ELSE 1 END AS bit) AS PriceEvidenceMissing
+        WHEN (C.PriceBillion * 1000 = FLOOR(C.PriceBillion * 1000)
+              AND CHARINDEX(CONVERT(NVARCHAR(30), TRY_CONVERT(BIGINT, C.PriceBillion * 1000)), P.EvidenceCompact) > 0)
+          OR ((C.RawPrice LIKE N'%میلیارد' OR C.RawPrice LIKE N'%میلیون')
+              AND CHARINDEX(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(C.RawPrice, N' ', N''), N'/', N''), N'.', N''), N',', N''), N'٬', N''),
+                  P.EvidenceCompact) > 0)
+        THEN 0 ELSE 1 END AS bit) AS PriceEvidenceMissing
 ) Proof
 CROSS APPLY (SELECT
     CAST(CASE WHEN ISNULL(IsSale,0) = 0 OR LegacyNonFullSale = 1 OR SaleStatus IN ('Sold','NonFullSale','Wanted') THEN 1 ELSE 0 END AS bit) AS NotAvailable,
     CAST(CASE WHEN Condition = 'Used' OR Mileage > 0 OR LegacyUsed = 1 THEN 1 ELSE 0 END AS bit) AS IsUsed,
-    CAST(CASE WHEN ISNULL(Condition,'Unknown') NOT IN ('Zero','Used') AND (Mileage IS NULL OR Mileage < 0) AND LegacyUsed = 0 THEN 1 ELSE 0 END AS bit) AS ConditionUnconfirmed,
+    CAST(CASE WHEN ISNULL(Condition,'Unknown') NOT IN ('Zero','Used') AND ISNULL(Mileage,0) <= 0 AND LegacyUsed = 0 THEN 1 ELSE 0 END AS bit) AS ConditionUnconfirmed,
     CAST(CASE WHEN ISNULL(Model,'') IN (N'',N'صفر',N'خودرو',N'ماشین',N'فروش',N'قیمت',N'کارکرده') OR (Model IN (N'207',N'پژو 207') AND ISNULL(Transmission,'Unknown') = 'Unknown') THEN 1 ELSE 0 END AS bit) AS InvalidIdentity,
     CAST(CASE WHEN PriceBillion IS NULL OR PriceBillion <= 0 OR PriceBillion >= 1000 OR Proof.PriceEvidenceMissing = 1 THEN 1 ELSE 0 END AS bit) AS InvalidPrice,
     Proof.PriceEvidenceMissing,
     CAST(CASE WHEN Year IS NULL OR Year > YEAR(SYSUTCDATETIME()) + 1 THEN 1 ELSE 0 END AS bit) AS InvalidYear
 ) F;
 
--- Color words in historical archive identity labels are paint, not trim or model.
--- Preserve the raw per-vehicle BlockEvidence independently for paint extraction.
-UPDATE V SET Model = Paintless.Model, Trim = Paintless.Trim
-FROM #Validation V
-CROSS APPLY (SELECT
-    TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + COALESCE(V.Model, N'') + N' ', N' سفید صدفی ', N' '), N' نوک مدادی ', N' '), N' نقره ای ', N' '), N' نقره‌ای ', N' '), N' قهوه ای ', N' '), N' قهوه‌ای ', N' '), N' سرمه ای ', N' '), N' سرمه‌ای ', N' '), N' سفید ', N' '), N' مشکی ', N' '), N' سیاه ', N' '), N' طوسی ', N' '), N' خاکستری ', N' '), N' بادمجانی ', N' '), N' قرمز ', N' '), N' زرشکی ', N' '), N' آبی ', N' '), N' سبز ', N' '), N' زرد ', N' '), N' طلایی ', N' '), N' کرم ', N' '), N' نارنجی ', N' '), N' بنفش ', N' '), N' صدفی ', N' '), N' دلفینی ', N' '), N' رنگ ', N' '), N' بدنه ', N' '), N'  ', N' '), N'  ', N' ')) AS Model,
-    TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(N' ' + COALESCE(V.Trim, N'') + N' ', N' سفید صدفی ', N' '), N' نوک مدادی ', N' '), N' نقره ای ', N' '), N' نقره‌ای ', N' '), N' قهوه ای ', N' '), N' قهوه‌ای ', N' '), N' سرمه ای ', N' '), N' سرمه‌ای ', N' '), N' سفید ', N' '), N' مشکی ', N' '), N' سیاه ', N' '), N' طوسی ', N' '), N' خاکستری ', N' '), N' بادمجانی ', N' '), N' قرمز ', N' '), N' زرشکی ', N' '), N' آبی ', N' '), N' سبز ', N' '), N' زرد ', N' '), N' طلایی ', N' '), N' کرم ', N' '), N' نارنجی ', N' '), N' بنفش ', N' '), N' صدفی ', N' '), N' دلفینی ', N' '), N' رنگ ', N' '), N' بدنه ', N' '), N'  ', N' '), N'  ', N' ')) AS Trim) Paintless;
-
--- Historical parser versions could retain contact numbers in the identity.
--- Never publish a contact-bearing legacy model/trim; re-archiving will rebuild it.
-UPDATE V SET InvalidIdentity = 1
-FROM #Validation V
-WHERE EXISTS (
-    SELECT 1 FROM STRING_SPLIT(CONCAT(V.Model, N' ', V.Trim), N' ') T
-    WHERE LEN(T.value) >= 10 AND T.value COLLATE Latin1_General_100_BIN2 NOT LIKE N'%[^0-9]%'
-);
-
--- Collapse adjacent repeated identity tokens, preserving order and distinct technical words.
--- OPENJSON provides stable zero-based token positions on SQL Server 2017/2019 as
--- well as 2022. STRING_SPLIT's ordinal argument is only available in 2022+.
--- Escape before constructing the JSON array so quotes and backslashes remain data.
-UPDATE V SET Model = CASE WHEN M.Value = N'ریرا ری را' THEN N'ریرا' ELSE M.Value END, Trim = T.Value
-FROM #Validation V
-CROSS APPLY (
-    SELECT STRING_AGG(CAST(Token AS nvarchar(max)), N' ') WITHIN GROUP (ORDER BY ordinal) AS Value
-    FROM (SELECT J.value AS Token, CONVERT(int,J.[key]) AS ordinal,
-                 LAG(J.value) OVER (ORDER BY CONVERT(int,J.[key])) AS PreviousToken
-          FROM OPENJSON(N'["' + REPLACE(STRING_ESCAPE(COALESCE(V.Model,N''), 'json'), N' ', N'","') + N'"]') J
-          WHERE J.value <> N'') S
-    WHERE PreviousToken IS NULL OR Token <> PreviousToken
-) M
-CROSS APPLY (
-    SELECT COALESCE(STRING_AGG(CAST(Token AS nvarchar(max)), N' ') WITHIN GROUP (ORDER BY ordinal), N'') AS Value
-    FROM (SELECT J.value AS Token, CONVERT(int,J.[key]) AS ordinal,
-                 LAG(J.value) OVER (ORDER BY CONVERT(int,J.[key])) AS PreviousToken
-          FROM OPENJSON(N'["' + REPLACE(STRING_ESCAPE(COALESCE(V.Trim,N''), 'json'), N' ', N'","') + N'"]') J
-          WHERE J.value <> N'') S
-    WHERE PreviousToken IS NULL OR Token <> PreviousToken
-) T
-WHERE M.Value IS NOT NULL;
-
 WITH Duplicates AS (
     SELECT IsDuplicate, ROW_NUMBER() OVER (PARTITION BY Model, Trim, Year, PriceBillion,
-        COALESCE(NULLIF(BlockEvidence,N''),OriginalText) ORDER BY NotAvailable, InvalidIdentity, InvalidPrice, InvalidYear, ConditionUnconfirmed, IsUsed DESC, Id, VehicleIndex) AS DuplicateRank
+        COALESCE(NULLIF(BlockEvidence,N''),OriginalText) ORDER BY NotAvailable, IsUsed, InvalidIdentity, InvalidPrice, InvalidYear, ConditionUnconfirmed, Id, VehicleIndex) AS DuplicateRank
     FROM #Validation WHERE NULLIF(TRIM(COALESCE(NULLIF(BlockEvidence,N''),OriginalText)),N'') IS NOT NULL
 )
 UPDATE Duplicates SET IsDuplicate = 1 WHERE DuplicateRank > 1;
@@ -306,14 +224,9 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
         WHEN Transmission = 'Automatic'
             AND (LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%اتومات%'
                  OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%cvt%'
-                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%dct%'
-                 OR Evidence.TextValue LIKE N'% اتو %'
-                 OR Evidence.TextValue LIKE N'% خودکار %'
-                 OR Evidence.TextValue LIKE N'% at %')
+                 OR LOWER(COALESCE(NULLIF(BlockEvidence, N''), N'')) LIKE N'%dct%')
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتومات%'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
-            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% خودکار %'
-            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% at %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% دنده%'
@@ -329,29 +242,13 @@ SELECT CAST(Model AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Model,
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% mt %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتومات%'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% اتو %'
-            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% خودکار %'
-            AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% at %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% cvt %'
             AND N' ' + LOWER(Trim) + N' ' NOT LIKE N'% dct %'
             THEN CONCAT(Trim, N' دنده')
         ELSE Trim END) AS NVARCHAR(200)) COLLATE DATABASE_DEFAULT AS Trim,
-    Year, PriceBillion, ChannelUsername, Transmission, BlockEvidence,
-    CAST(CASE WHEN IsUsed = 1 THEN 'Used' WHEN ConditionUnconfirmed = 1 THEN 'Unknown'
-        ELSE 'Zero' END AS varchar(7)) AS ReferenceCondition,
-    CASE WHEN IsUsed = 1 AND Mileage > 0 THEN Mileage END AS ConfirmedMileage,
-    CASE WHEN ISNULL(Transmission, 'Unknown') NOT IN ('Automatic','Manual')
-         AND (Evidence.TextValue LIKE N'%اتومات%' OR Evidence.TextValue LIKE N'% اتو %'
-              OR Evidence.TextValue LIKE N'%خودکار%' OR Evidence.TextValue LIKE N'%دنده%'
-              OR Evidence.TextValue LIKE N'%دستی%' OR Evidence.TextValue LIKE N'% cvt %'
-              OR Evidence.TextValue LIKE N'% dct %' OR Evidence.TextValue LIKE N'% at %'
-              OR Evidence.TextValue LIKE N'% mt %' OR Evidence.TextValue LIKE N'%سرعته%')
-         THEN 1 ELSE 0 END AS UnresolvedTransmissionEvidence
-    INTO #Eligible
-FROM (SELECT * FROM #Validation WHERE Reason = 'Eligible') AS Eligible
-CROSS APPLY (SELECT N' ' + LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
-    CONCAT(Model, N' ', Trim, N' ', BlockEvidence), NCHAR(8204), N' '),
-    NCHAR(10), N' '), NCHAR(13), N' '), N'ي', N'ی'), N'ك', N'ک'), N'/', N' ')) + N' ' AS TextValue) Evidence;
-CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim, ReferenceCondition) INCLUDE (PriceBillion);
+    Year, PriceBillion, ChannelUsername INTO #Eligible
+FROM #Validation WHERE Reason = 'Eligible';
+CREATE INDEX IX_Eligible ON #Eligible(Model, Year, Trim) INCLUDE (PriceBillion);
 
 SELECT DISTINCT CAST(CASE WHEN N.ModelKey IN (N'207',N'پژو 207') THEN N'207' ELSE N.ModelKey END AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS ModelKey,
         CAST(N.TrimKey AS NVARCHAR(400)) COLLATE DATABASE_DEFAULT AS TrimKey
@@ -370,10 +267,10 @@ SELECT DISTINCT CAST(CASE WHEN N.ModelKey IN (N'207',N'پژو 207') THEN N'207' 
     WHERE C.IsDelete = 0 AND N.ModelKey <> N'' AND N.TrimKey <> N'';
 CREATE INDEX IX_CatalogIdentity ON #CatalogIdentityTrims(ModelKey, TrimKey);
 
-SELECT Model, Trim, Year, ReferenceCondition, COUNT(*) AS Samples,
+SELECT Model, Trim, Year, COUNT(*) AS Samples,
     MIN(PriceBillion) AS MinPrice, MAX(PriceBillion) AS MaxPrice
-INTO #ObservedTrims FROM #Eligible GROUP BY Model, Trim, Year, ReferenceCondition;
-CREATE INDEX IX_Observed ON #ObservedTrims(Model, Year, Trim, ReferenceCondition);
+INTO #ObservedTrims FROM #Eligible GROUP BY Model, Trim, Year;
+CREATE INDEX IX_Observed ON #ObservedTrims(Model, Year, Trim);
 
 SELECT ModelKey, TrimKey INTO #IdentityCandidates FROM #CatalogIdentityTrims
 UNION
@@ -466,8 +363,7 @@ WITH IdentityResolved AS
 (
     SELECT E.Model,
         COALESCE(Match.TrimKey, E.Trim) AS Trim,
-        E.Year, E.PriceBillion, E.ChannelUsername, E.Transmission, E.UnresolvedTransmissionEvidence, E.BlockEvidence,
-        E.ReferenceCondition, E.ConfirmedMileage
+        E.Year, E.PriceBillion, E.ChannelUsername
     FROM #Eligible E
     OUTER APPLY
     (
@@ -475,8 +371,6 @@ WITH IdentityResolved AS
         FROM #IdentityCandidates T
         WHERE T.ModelKey = E.Model
           AND LEFT(E.Trim, LEN(T.TrimKey) + 1) = T.TrimKey + N' '
-          AND NOT EXISTS (SELECT 1 FROM STRING_SPLIT(SUBSTRING(E.Trim, LEN(T.TrimKey)+2, 200), N' ') S
-              WHERE S.value NOT IN (N'',N'فردا',N'فردایی',N'کفی',N'قابل',N'تحویل',N'فوری',N'روز'))
           AND LEN(T.TrimKey) - LEN(REPLACE(T.TrimKey, N' ', N'')) >= 1
           AND NOT EXISTS
           (
@@ -492,7 +386,6 @@ WITH IdentityResolved AS
               (
                   SELECT 1 FROM #ObservedTrims B
                   WHERE B.Model = E.Model AND B.Year = E.Year AND B.Trim = T.TrimKey
-                    AND B.ReferenceCondition = E.ReferenceCondition
                     AND B.Samples >= 3
                     AND E.PriceBillion < B.MinPrice * 1.015
                     AND B.MaxPrice < E.PriceBillion * 1.015
@@ -506,11 +399,11 @@ Ranked AS
         *,
         COUNT(*) OVER
         (
-            PARTITION BY Model, Trim, Year, ReferenceCondition
+            PARTITION BY Model, Trim, Year
         ) AS TotalCount,
         ROW_NUMBER() OVER
         (
-            PARTITION BY Model, Trim, Year, ReferenceCondition
+            PARTITION BY Model, Trim, Year
             ORDER BY PriceBillion
         ) AS PriceRank
     FROM IdentityResolved
@@ -521,16 +414,8 @@ PriceStatistics AS
         Model,
         Trim,
         Year,
-        ReferenceCondition,
-        MIN(ConfirmedMileage) AS MinMileage,
-        MAX(ConfirmedMileage) AS MaxMileage,
-        COUNT(ConfirmedMileage) AS KnownMileageCount,
         MAX(TotalCount) AS TotalCount,
         COUNT(DISTINCT NULLIF(TRIM(ChannelUsername), N'')) AS IndependentSourceCount,
-        SUM(CASE WHEN Transmission = 'Automatic' THEN 1 ELSE 0 END) AS AutomaticCount,
-        SUM(CASE WHEN Transmission = 'Manual' THEN 1 ELSE 0 END) AS ManualCount,
-        SUM(UnresolvedTransmissionEvidence) AS UnresolvedTransmissionEvidenceCount,
-        STRING_AGG(CAST(NULLIF(BlockEvidence, N'') AS NVARCHAR(MAX)), NCHAR(31)) AS ColorEvidence,
         MIN(PriceBillion) AS MinPrice,
         MAX(PriceBillion) AS MaxPrice,
         AVG(PriceBillion) AS AveragePrice,
@@ -545,7 +430,7 @@ PriceStatistics AS
             END
         ) AS MedianPrice
     FROM Ranked
-    GROUP BY Model, Trim, Year, ReferenceCondition
+    GROUP BY Model, Trim, Year
 ),
 -- A singleton is still eligible under the existing business rule. A
 -- conservative review gate stops gross outliers only when at least two
@@ -561,21 +446,13 @@ PeerRanges AS
             MIN(X.AveragePrice) AS PeerMinPrice, MAX(X.AveragePrice) AS PeerMaxPrice
         FROM PriceStatistics X
         WHERE X.Model = F.Model AND X.Year = F.Year AND X.Trim <> F.Trim
-          AND X.ReferenceCondition = F.ReferenceCondition
           AND X.MaxPrice < X.MinPrice * 1.015
-          AND NOT (X.AutomaticCount > 0 AND X.ManualCount > 0)
-          AND (X.ReferenceCondition <> 'Used' OR X.MaxMileage IS NULL OR X.MaxMileage - X.MinMileage <= @MaxUsedMileageDifference)
-          AND (F.ReferenceCondition <> 'Used' OR F.MinMileage IS NULL OR X.MinMileage IS NULL
-               OR ((CASE WHEN F.MaxMileage >= X.MaxMileage THEN F.MaxMileage ELSE X.MaxMileage END)
-                   - (CASE WHEN F.MinMileage <= X.MinMileage THEN F.MinMileage ELSE X.MinMileage END) <= @MaxUsedMileageDifference))
     ) P
 ),
 FinalResult AS
 (
     SELECT *,
-        CASE WHEN AutomaticCount > 0 AND ManualCount > 0 THEN 'TransmissionConflict'
-             WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded'
-             WHEN ReferenceCondition = 'Used' AND MaxMileage - MinMileage > @MaxUsedMileageDifference THEN 'MileageSpreadExceeded'
+        CASE WHEN MaxPrice >= MinPrice * 1.015 THEN 'PriceSpreadExceeded'
              WHEN TotalCount = 1 AND PeerGroupCount >= 2
               AND (AveragePrice >= PeerMaxPrice * 2 OR AveragePrice * 2 <= PeerMinPrice)
                  THEN 'SuspiciousSingleSample'
@@ -611,14 +488,12 @@ SELECT
     F.Trim,
     F.Year,
     F.Year - 621 AS PersianYear,
-    F.ReferenceCondition AS Condition,
-    F.MinMileage, F.MaxMileage, F.KnownMileageCount,
     F.TotalCount,
     F.TotalCount AS ValidCount,
     0 AS RemovedCount,
-    CAST(F.MedianPrice AS DECIMAL(19,9)) AS MedianPriceBillion,
-    CAST(F.MinPrice AS DECIMAL(19,9)) AS MinPriceBillion,
-    CAST(F.MaxPrice AS DECIMAL(19,9)) AS MaxPriceBillion,
+    CAST(F.MedianPrice AS DECIMAL(19,3)) AS MedianPriceBillion,
+    CAST(F.MinPrice AS DECIMAL(19,3)) AS MinPriceBillion,
+    CAST(F.MaxPrice AS DECIMAL(19,3)) AS MaxPriceBillion,
     CASE
         WHEN F.Status = 'Approved'
         THEN CAST(ROUND(F.AveragePrice, 3) AS DECIMAL(19,3))
@@ -632,11 +507,9 @@ SELECT
     Resolved.CompanyName AS CompanyName,
     C.CatalogModelName,
     F.IndependentSourceCount,
-    F.AutomaticCount, F.ManualCount, F.UnresolvedTransmissionEvidenceCount,
-    F.ColorEvidence,
     F.PeerGroupCount,
-    CAST(F.PeerMinPrice AS DECIMAL(19,9)) AS PeerMinPriceBillion,
-    CAST(F.PeerMaxPrice AS DECIMAL(19,9)) AS PeerMaxPriceBillion
+    CAST(F.PeerMinPrice AS DECIMAL(19,3)) AS PeerMinPriceBillion,
+    CAST(F.PeerMaxPrice AS DECIMAL(19,3)) AS PeerMaxPriceBillion
 FROM CleanedModels F
 CROSS APPLY
 (
@@ -772,8 +645,6 @@ OUTER APPLY
       AND LOWER(TRANSLATE(TRIM(RegisteredCompany.Name), N'يك', N'یک'))
         = LOWER(TRANSLATE(TRIM(Resolved.CompanyName), N'يك', N'یک'))
 ) AS Company
-ORDER BY F.TotalCount DESC, F.CleanModel, F.Trim, F.Year DESC, F.ReferenceCondition;
+ORDER BY F.TotalCount DESC, F.CleanModel, F.Trim, F.Year DESC;
 
 SELECT Id AS ArchiveId, ChannelUsername, TelegramMessageId, VehicleIndex, Model, Trim, RawYear, Year, RawPrice, PriceBillion, Condition, Mileage, SaleStatus, Transmission, Reason, NotAvailable, IsUsed, ConditionUnconfirmed, InvalidIdentity, InvalidPrice, PriceEvidenceMissing, InvalidYear, IsDuplicate FROM #Validation ORDER BY Id, VehicleIndex;
-
-
