@@ -421,7 +421,7 @@ internal static class ArchiveComparisonChecks
             return;
         }
 
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         var ct = deadline.Token;
         var configuration = new SqlConnectionStringBuilder(server)
         {
@@ -1727,7 +1727,76 @@ internal static class ArchiveComparisonChecks
                 "22.6 price history records exactly two observations across repeat, retirement and return");
         }
 
-        await ReplayArchiveChecks.RunAsync(sqlConnection, options, check, ct);
+        // The real Production symptom is an orphan error after a Running job
+        // disappears. Reproduce that exact path using an actual SQL report-write
+        // rejection, then exercise the fixed worker on the nonempty archive.
+        var beforeReportFailure = await ReadCarsAsync(options, ct);
+        await ExecuteAsync(sqlConnection, "ALTER TABLE dbo.TelegramScanJobs WITH NOCHECK ADD CONSTRAINT CK_ScanTestRejectReport CHECK (ResultsJson IS NULL);", ct);
+        try
+        {
+            long lostReportId;
+            await using (var locked = workerStatus.CreateLockConnection())
+            {
+                await locked.OpenAsync(ct);
+                check(await TelegramScanStatus.AcquireScanLockAsync(locked, 0, ct) >= 0,
+                    "Terminal report regression: actual scan lock acquired");
+                lostReportId = await workerStatus.StartAsync(locked, ct);
+                try
+                {
+                    await workerStatus.UpdateAsync(lostReportId, "Completed", 0,
+                        new TelegramScanOutcome(200, new { ReferenceCount = 1 }), null, ct);
+                    check(false, "Terminal report regression: full write must be rejected");
+                }
+                catch (SqlException ex) when (ex.Number == 547)
+                {
+                    check(true, "Terminal report regression: SQL rejects the full terminal report while the job remains Running");
+                }
+                await ExecuteAsync(sqlConnection, $"UPDATE dbo.TelegramScanJobs SET StartedAt = DATEADD(minute, -10, SYSDATETIMEOFFSET()) WHERE Id = {lostReportId};", ct);
+            }
+            var orphan = JsonSerializer.SerializeToElement(await workerStatus.ReadAsync(ct));
+            check(orphan.GetProperty("status").GetString() == "Failed" &&
+                  orphan.GetProperty("error").GetString() == "Previous worker stopped without recording a final scan result.",
+                "Terminal report regression: rejected report reproduces exact orphan message from Production screenshot");
+
+            var completedDespiteRejectedReport = await worker.RunOnceAsync(ct);
+            var summary = JsonSerializer.SerializeToElement(await workerStatus.ReadAsync(ct));
+            var noDetailedReport = JsonSerializer.SerializeToElement(await workerStatus.ReadResultsAsync(ct));
+            await using var reportContext = new CarShowContext(options);
+            var reportController = new TelegramManagementController(worker, workerStatus, reportContext);
+            var fallbackReport = JsonSerializer.SerializeToElement(((OkObjectResult)await reportController.GetResults(ct)).Value);
+            check(completedDespiteRejectedReport.StatusCode == 200 && completedDespiteRejectedReport.ReferenceCount > 0 &&
+                  summary.GetProperty("status").GetString() == "Completed" &&
+                  summary.GetProperty("finishedAt").ValueKind != JsonValueKind.Null &&
+                  summary.GetProperty("referenceCount").GetInt32() == completedDespiteRejectedReport.ReferenceCount &&
+                  summary.GetProperty("error").GetString()!.Contains("SQL 547") &&
+                  noDetailedReport.GetProperty("results").ValueKind == JsonValueKind.Null,
+                "Terminal report recovery: real nonempty scan records Completed, truthful counts and explicit missing-detail warning despite rejected JSON");
+            check(fallbackReport.GetProperty("results").GetProperty("ReferenceSource").GetString() == "PersistedApprovedCars" &&
+                  (await ReadCarsAsync(options, ct)).SequenceEqual(beforeReportFailure),
+                "Terminal report recovery: existing approved references remain exportable and identical scan preserves car data");
+        }
+        finally
+        {
+            await ExecuteAsync(sqlConnection, "ALTER TABLE dbo.TelegramScanJobs DROP CONSTRAINT CK_ScanTestRejectReport;", CancellationToken.None);
+        }
+        // If a terminal write succeeded but the response was lost, summary fallback
+        // must never overwrite that already stored report.
+        long existingFinalId;
+        await using (var c = workerStatus.CreateLockConnection())
+        {
+            await c.OpenAsync(ct);
+            existingFinalId = await workerStatus.StartAsync(c, ct);
+            await workerStatus.UpdateAsync(existingFinalId, "Completed", 0,
+                new TelegramScanOutcome(200, new { ReferenceCount = 123 }) { ReferenceCount = 123 }, null, ct);
+        }
+        await workerStatus.UpdateTerminalSummaryAsync(existingFinalId, "Failed", null, "Do not replace an already persisted report.", ct);
+        var existingFinal = JsonSerializer.SerializeToElement(await workerStatus.ReadResultsAsync(ct));
+        check(existingFinal.GetProperty("status").GetString() == "Completed" &&
+              existingFinal.GetProperty("results").GetProperty("ReferenceCount").GetInt32() == 123 &&
+              existingFinal.GetProperty("error").ValueKind == JsonValueKind.Null,
+            "Terminal report recovery: summary fallback cannot overwrite a previously persisted terminal report");
+
+        await ReplayArchiveChecks.RunAsync(sqlConnection, options, configuredConnectionString, check, ct);
 
         beforeSqlFailure = await ReadCarsAsync(options, ct);
 

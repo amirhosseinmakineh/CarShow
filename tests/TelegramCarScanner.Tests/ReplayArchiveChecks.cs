@@ -6,11 +6,15 @@ using CarShow.Infrastracture.Context;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.Mvc;
+using CarShow.Controllers;
 
 internal static class ReplayArchiveChecks
 {
     internal static async Task RunAsync(SqlConnection connection, DbContextOptions<CarShowContext> options,
-        Action<bool, string> check, CancellationToken ct)
+        string connectionString, Action<bool, string> check, CancellationToken ct)
     {
         // The bundled archive is a privacy-minimized replay of all exported records.
         // For exact private raw-message replay, supply a local export via this environment variable.
@@ -96,7 +100,63 @@ internal static class ReplayArchiveChecks
             return (ids, await db.CarPriceHistories.CountAsync(ct));
         }
         var before = await Snapshot();
-        var second = await Scan();
+        // Re-run the exact same archive through the real manual API, hosted queue,
+        // worker, durable job status and report endpoints. A function-only replay
+        // cannot catch a failure after archive comparison returns.
+        var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["ConnectionStrings:CarShow"] = connectionString }).Build();
+        var scanStatus = new TelegramScanStatus(cfg);
+        await using var provider = new ServiceCollection()
+            .AddScoped(_ => new CarShowContext(options))
+            .AddScoped(sp => new TelegramScanService(NullLogger<TelegramScanService>.Instance,
+                sp.GetRequiredService<CarShowContext>())).BuildServiceProvider();
+        using var worker = new TelegramScanBackgroundService(provider.GetRequiredService<IServiceScopeFactory>(),
+            scanStatus, NullLogger<TelegramScanBackgroundService>.Instance, cfg);
+        await using var controllerContext = new CarShowContext(options);
+        var controller = new TelegramManagementController(worker, scanStatus, controllerContext);
+        async Task<long> LatestId()
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT ISNULL(MAX(Id), 0) FROM dbo.TelegramScanJobs;";
+            return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
+        }
+        var priorId = await LatestId();
+        JsonElement second;
+        await worker.StartAsync(ct);
+        try
+        {
+            check(controller.StartScan() is AcceptedResult, "Manual archive replay: actual POST scan accepts queued request");
+            JsonElement current;
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
+                if (await LatestId() <= priorId) continue;
+                current = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.GetStatus(ct)).Value);
+                if (current.GetProperty("status").GetString() is not ("Running" or "Pending")) break;
+            }
+            check(current.GetProperty("status").GetString() == "Completed" &&
+                  current.GetProperty("finishedAt").ValueKind != JsonValueKind.Null &&
+                  current.GetProperty("referenceCount").GetInt32() == refs.Length &&
+                  current.GetProperty("error").ValueKind == JsonValueKind.Null,
+                "Manual archive replay: actual hosted worker reaches Completed with the full real archive and correct counts");
+            var report = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.GetResults(ct)).Value);
+            second = report.GetProperty("results");
+            check(report.GetProperty("status").GetString() == "Completed" &&
+                  second.TryGetProperty("validationReport", out var replayValidation) &&
+                  replayValidation.GetProperty("Total").GetInt32() == vehicles &&
+                  second.GetProperty("References").GetArrayLength() == refs.Length,
+                "Manual archive replay: actual GET results exports the full stored validation and reference report");
+            static string[] ReferenceSnapshot(JsonElement outcome) => outcome.GetProperty("References").EnumerateArray()
+                .Select(x => x.GetProperty("CanonicalIdentity").GetString() + ":" + x.GetProperty("ReferencePriceBillion").GetRawText())
+                .OrderBy(x => x, StringComparer.Ordinal).ToArray();
+            check(ReferenceSnapshot(first).SequenceEqual(ReferenceSnapshot(second)),
+                "Manual archive replay: every reference identity and price matches direct comparison; orchestration cannot change algorithm decisions");
+        }
+        finally
+        {
+            using var stopDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await worker.StopAsync(stopDeadline.Token);
+        }
         var after = await Snapshot();
         check(before.Ids.SequenceEqual(after.Ids) && before.Histories == after.Histories &&
               second.GetProperty("ReferenceCount").GetInt32() == refs.Length,
