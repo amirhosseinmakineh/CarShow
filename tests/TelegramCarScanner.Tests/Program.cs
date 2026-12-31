@@ -1,5 +1,8 @@
 using System.Reflection;
 using CarShow.BackgroundServices;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 var count = 0;
 void Check(bool ok, string name)
@@ -7,6 +10,32 @@ void Check(bool ok, string name)
     if (!ok) throw new Exception("FAILED: " + name);
     Console.WriteLine("PASS: " + name);
     count++;
+}
+
+// Verify the schedule defaults and manual queue without connecting to Telegram or SQL Server.
+using (var serviceProvider = new ServiceCollection().BuildServiceProvider())
+{
+    var scopeFactory = serviceProvider.GetRequiredService<IServiceScopeFactory>();
+    foreach (var scheduled in new bool?[] { null, false, true })
+    {
+        var settings = new Dictionary<string, string?> { ["ConnectionStrings:CarShow"] = "Server=localhost;Database=Test;Integrated Security=true" };
+        if (scheduled.HasValue)
+        {
+            settings["TelegramScan:EnableBackgroundScan"] = scheduled.Value.ToString();
+            settings["TelegramArchive:EnableBackgroundArchive"] = scheduled.Value.ToString();
+        }
+        var config = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        using var scan = new TelegramScanBackgroundService(scopeFactory, new TelegramScanStatus(config), NullLogger<TelegramScanBackgroundService>.Instance, config);
+        using var archive = new TelegramRawArchiveWorker(config, NullLogger<TelegramRawArchiveWorker>.Instance, scopeFactory);
+        foreach (var worker in new object[] { scan, archive })
+        {
+            var type = worker.GetType();
+            Check((TimeSpan)type.GetField("Interval", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)! == TimeSpan.FromHours(5), type.Name + " five-hour interval");
+            Check((bool)type.GetField("_enableScheduled", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(worker)! == (scheduled ?? true), type.Name + " scheduling flag");
+        }
+        Check(scan.TryQueueManualScan() && !scan.TryQueueManualScan(), "Manual scan accepted; duplicate rejected");
+        Check(archive.TryQueueManualRefresh() && !archive.TryQueueManualRefresh(), "Manual archive accepted; duplicate rejected");
+    }
 }
 
 foreach (var sql in new[] { "SELECT 1", "WITH c AS (SELECT 1 AS n) SELECT n FROM c" })

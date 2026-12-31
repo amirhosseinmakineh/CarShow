@@ -15,6 +15,8 @@ namespace CarShow.BackgroundServices;
 // Independent snapshot collector. Reuses text normalization without invoking the price scan.
 public sealed class TelegramRawArchiveWorker : BackgroundService
 {
+    private static readonly TimeSpan Interval = TimeSpan.FromHours(5);
+    private readonly bool _enableScheduled;
     private static readonly string[] Channels = new[]
     {
         "autopalermo",
@@ -152,7 +154,12 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
         return false;
     }
     public TelegramRawArchiveWorker(IConfiguration config, ILogger<TelegramRawArchiveWorker> logger, IServiceScopeFactory scopeFactory)
-    { _config = config; _logger = logger; _scopeFactory = scopeFactory; }
+    {
+        _config = config;
+        _logger = logger;
+        _scopeFactory = scopeFactory;
+        _enableScheduled = config.GetValue("TelegramArchive:EnableBackgroundArchive", true);
+    }
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
@@ -206,10 +213,12 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        using var scheduleCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var schedule = _enableScheduled ? ScheduleAsync(scheduleCancellation.Token) : Task.CompletedTask;
         try
         {
             // Schema changes belong to EF migrations/deployment, never request or worker startup.
-            // Manual-only: no initial scan and no periodic timer.
+            // Manual and scheduled requests share the same queue; no initial scan at startup.
             await foreach (var _ in _requests.Reader.ReadAllAsync(stoppingToken))
             {
                 _status = "Running";
@@ -235,7 +244,7 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
                 {
                     _lastError = ex.Message;
                     _status = "Failed";
-                    _logger.LogError(ex, "Manual Telegram raw archive refresh failed.");
+                    _logger.LogError(ex, "Telegram raw archive refresh failed.");
                 }
                 finally
                 {
@@ -251,6 +260,22 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
             _lastError = ex.Message;
             _logger.LogError(ex, "Telegram raw archive worker could not start.");
         }
+        finally
+        {
+            scheduleCancellation.Cancel();
+            await schedule;
+        }
+    }
+
+    private async Task ScheduleAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(Interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+                TryQueueManualRefresh();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     private sealed record RawPost(long MessageId, string Username, string? ChannelName,

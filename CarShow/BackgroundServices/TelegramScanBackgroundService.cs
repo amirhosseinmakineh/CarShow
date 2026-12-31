@@ -161,7 +161,7 @@ public sealed class TelegramScanBackgroundService : BackgroundService
         _scopes = scopes;
         _status = status;
         _logger = logger;
-        _enableScheduled = configuration.GetValue<bool>("TelegramScan:EnableBackgroundScan");
+        _enableScheduled = configuration.GetValue("TelegramScan:EnableBackgroundScan", true);
     }
 
     public bool TryQueueManualScan()
