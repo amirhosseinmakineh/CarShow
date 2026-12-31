@@ -17,6 +17,13 @@ internal static class ArchiveComparisonChecks
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        var liveIdentity = new ArchiveComparisonResult { Model = "207", Trim = "اتوماتیک", Year = 2026, PersianYear = 1405 };
+        check(TelegramScanService.LiveMatches("پژو ۲۰۷ اتومات ۱۴۰۵", liveIdentity, "پژو 207 اتوماتیک"),
+            "Live search normalizes Persian digit and gearbox tokens");
+        check(!TelegramScanService.LiveMatches("پژو 207 دنده", liveIdentity, "پژو 207 اتوماتیک"),
+            "Live search does not mix incompatible trims");
+        check(!TelegramScanService.LiveMatches("206", liveIdentity, "پژو 207 اتوماتیک"),
+            "Live search does not mix models");
         var usedFacts = ParserService.ExtractArchiveFacts("207 اتومات TU5\n۳۷ تا کار");
         check(usedFacts.Transmission == "Automatic" && usedFacts.Engine == "TU5" && usedFacts.Condition == "Used" && usedFacts.Mileage == 37, "Archive facts: explicit gearbox engine and mileage");
         check(ParserService.ExtractArchiveFacts("دیگنیتی\nکارکرد ۵/۰۰۰").Mileage == 5000, "Archive facts: grouped mileage");
@@ -401,6 +408,36 @@ internal static class ArchiveComparisonChecks
                     && reader.GetInt32(displayYear) == reader.GetInt32(year);
             }
             check(displayFieldsMatch, "The SQL display columns use the archived trim and normalized year");
+        }
+
+        await using (var liveContext = new CarShowContext(options))
+        {
+            await using var jsonCommand = sqlConnection.CreateCommand();
+            jsonCommand.CommandText = """
+                SELECT Id, ChannelUsername, TelegramMessageId, CollectedAt,
+                    JSON_QUERY(CASE WHEN ISJSON(Metadata) = 1 THEN Metadata ELSE N'{}' END) AS Metadata
+                FROM dbo.TelegramRawArchiveSnapshots FOR JSON PATH;
+                """;
+            var input = new StringBuilder();
+            await using (var jsonReader = await jsonCommand.ExecuteReaderAsync(ct))
+                while (await jsonReader.ReadAsync(ct)) input.Append(jsonReader.GetString(0));
+
+            var live = new TelegramScanService(NullLogger<TelegramScanService>.Instance, liveContext);
+            var results = await live.CompareLiveArchiveAsync("single", input.ToString(), ct);
+            check(results.Count == 1 && results[0].PriceToman == 2_500_000_000L,
+                "Live price uses the production SQL approval result");
+            check((await live.CompareLiveArchiveAsync("single", "[]", ct)).Count == 0,
+                "Live price never falls back to saved archive");
+            check((await ReadCarsAsync(options, ct)).SequenceEqual(before),
+                "Live price leaves all Cars unchanged");
+            await using var afterCommand = sqlConnection.CreateCommand();
+            afterCommand.CommandText = jsonCommand.CommandText;
+            var afterInput = new StringBuilder();
+            await using (var afterReader = await afterCommand.ExecuteReaderAsync(ct))
+                while (await afterReader.ReadAsync(ct)) afterInput.Append(afterReader.GetString(0));
+            check(JsonSerializer.Deserialize<JsonElement[]>(input.ToString())!.Select(x => x.GetRawText()).Order().SequenceEqual(
+                JsonSerializer.Deserialize<JsonElement[]>(afterInput.ToString())!.Select(x => x.GetRawText()).Order()),
+                "Live price leaves archive rows unchanged");
         }
 
         await using (var context = new CarShowContext(options))

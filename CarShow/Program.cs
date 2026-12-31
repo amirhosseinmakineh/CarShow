@@ -39,6 +39,7 @@ builder.Services.AddSingleton<TelegramRawArchiveWorker>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<TelegramRawArchiveWorker>());
 builder.Services.AddSingleton<TelegramScanStatus>();
 builder.Services.AddScoped<TelegramScanService>();
+builder.Services.AddSingleton<LiveTelegramPriceJobs>();
 builder.Services.AddSingleton<TelegramScanBackgroundService>();
 builder.Services.AddScoped<TelegramRejectionDiagnosticsService>();
 builder.Services.AddSingleton<TelegramRejectionDiagnosticsWorker>();

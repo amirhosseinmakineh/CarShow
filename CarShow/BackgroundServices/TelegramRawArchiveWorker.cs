@@ -15,7 +15,7 @@ namespace CarShow.BackgroundServices;
 // Independent snapshot collector. Reuses text normalization without invoking the price scan.
 public sealed class TelegramRawArchiveWorker : BackgroundService
 {
-    private static readonly string[] Channels = new[]
+    internal static readonly string[] Channels = new[]
     {
         "autopalermo",
         "davoodkelasii",
@@ -253,7 +253,7 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
         }
     }
 
-    private sealed record RawPost(long MessageId, string Username, string? ChannelName,
+    internal sealed record RawPost(long MessageId, string Username, string? ChannelName,
         string? SenderName, string Text, DateTimeOffset PublishedAt)
     {
         public string Url => "https://t.me/" + Username + "/" + MessageId;
@@ -414,7 +414,7 @@ public sealed class TelegramRawArchiveWorker : BackgroundService
         finally { _refreshLock.Release(); }
     }
 
-    private static async Task<List<RawPost>> FetchChannelAsync(string username, DateTimeOffset cutoff, DateTimeOffset windowEnd, CancellationToken ct)
+    internal static async Task<List<RawPost>> FetchChannelAsync(string username, DateTimeOffset cutoff, DateTimeOffset windowEnd, CancellationToken ct)
     {
         var result = new Dictionary<long, RawPost>();
         long? before = null;

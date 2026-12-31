@@ -26,7 +26,7 @@ public sealed partial class TelegramScanService
         return reader.ReadToEnd();
     });
 
-    private async Task<(List<ArchiveComparisonResult> Results, List<Dictionary<string, object?>> Validation)> ExecuteArchiveComparisonAsync(CancellationToken ct)
+    private async Task<(List<ArchiveComparisonResult> Results, List<Dictionary<string, object?>> Validation)> ExecuteArchiveComparisonAsync(CancellationToken ct, string? liveArchiveJson = null)
     {
         var connectionString = _db.Database.GetConnectionString()
             ?? throw new InvalidOperationException("CarShow database connection string is missing.");
@@ -34,7 +34,9 @@ public sealed partial class TelegramScanService
         await connection.OpenAsync(ct);
 
         await using var command = connection.CreateCommand();
-        command.CommandText = ArchiveComparisonSql.Value;
+        command.CommandText = liveArchiveJson is null ? ArchiveComparisonSql.Value : LiveArchiveComparisonSql(ArchiveComparisonSql.Value);
+        if (liveArchiveJson is not null)
+            command.Parameters.Add("@LiveArchive", SqlDbType.NVarChar, -1).Value = liveArchiveJson;
         command.CommandTimeout = 120;
 
         var results = new List<ArchiveComparisonResult>();
