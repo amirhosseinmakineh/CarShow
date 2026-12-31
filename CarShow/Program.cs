@@ -43,7 +43,7 @@ builder.Services.AddSingleton<TelegramScanBackgroundService>();
 builder.Services.AddScoped<TelegramRejectionDiagnosticsService>();
 builder.Services.AddSingleton<TelegramRejectionDiagnosticsWorker>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<TelegramRejectionDiagnosticsWorker>());
-// Host manual scan queue; automatic scans are opt-in via TelegramScan:EnableBackgroundScan.
+// Host the manual scan queue and the five-hour schedule (enabled by default).
 builder.Services.AddHostedService(provider => provider.GetRequiredService<TelegramScanBackgroundService>());
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
